@@ -1,6 +1,6 @@
 # Bubblix Manager
 
-**Bubblix Manager** (`BBLX00000`, v01.00) by **theheroGAC** is a native C/C++17 LiveArea bubble manager for PlayStation Vita built with **VitaSDK**, **Dear ImGui**, and **vitaGL**. It scans, creates, customizes, backs up, and manages standalone LiveArea bubbles for PSP, PS1/PSX, and PSP Homebrew titles with full support for both **Adrenaline v7.0** (TheOfficialFloW) and **Adrenaline v8.0.2+** (isage fork).
+**Bubblix Manager** (`BBLX00000`, v01.01) by **theheroGAC** is a native C/C++17 LiveArea bubble manager for PlayStation Vita built with **VitaSDK**, **Dear ImGui**, and **vitaGL**. It scans, creates, customizes, backs up, and manages standalone LiveArea bubbles for PSP, PS1/PSX, and PSP Homebrew titles with full support for both **Adrenaline v7.0** (TheOfficialFloW) and **Adrenaline v8.0.2+** (isage fork).
 
 ---
 
@@ -43,6 +43,10 @@
   - Single-title and **Batch Download Missing HD Covers** (`libcurl`) stored in `ux0:data/Bubblix/hd_cache/`.
 
 ### Library Organization, Persistence & Localization
+- **Auto-Update from GitHub**: checks `theheroGAC/Bubblix-Manager` releases at startup (toggle in Setup) or on demand, shows the release notes and downloads the new `.vpk` into `ux0:data/Bubblix/` with a progress bar.
+- **PS Vita system keyboard (`SceImeDialog`)** for Search, Bubble Title, and HD Cover URL fields.
+- **Orphan Bubbles**: detects installed bubbles whose game file was moved or deleted, with a dedicated filter, one-tap **Repair Game Path** (file browser) and clean uninstall.
+- **Built-in file browser** to pick custom Icon / Background / Startup images from any partition, plus a live **Startup** preview next to **BG** in the LiveArea preview.
 - **Live search & filters**: search by Title, Game ID, or Bubble Title ID, filter by partition or type (`All`, `PSP`, `PS1`, `Homebrew`, `With Bubble`, `Without Bubble`), and sort by `A-Z`, `Z-A`, `Type`, `Partition`, `Size`, or `Bubble Status`.
 - **Favorites**: mark titles as favorites (`ux0:data/Bubblix/favorites.cfg`) to highlight and pin them at the top of the list.
 - **Persistent app settings** (`ux0:data/Bubblix/settings.cfg`): remembers language, custom cover repository URL, filters, and sort mode.

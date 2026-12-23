@@ -8,6 +8,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <psp2/ime_dialog.h>
+#include <psp2/io/dirent.h>
+#include <psp2/io/stat.h>
 #include <psp2/power.h>
 #include <unordered_set>
 
@@ -18,6 +21,102 @@ constexpr float kScreenH = 544.0f;
 
 std::unordered_set<std::string> s_fav_paths;
 std::vector<PartitionSpaceInfo> s_storage_spaces;
+
+const char *const kAppVersion = "01.01";
+const char *const kUpdateApiUrl = "https://api.github.com/repos/theheroGAC/Bubblix-Manager/releases/latest";
+
+bool hasExtCi(const std::string &s, const char *ext) {
+    size_t el = std::strlen(ext);
+    if (s.size() < el) return false;
+    return strncasecmp(s.c_str() + s.size() - el, ext, el) == 0;
+}
+
+size_t utf8ToUtf16(const char *src, uint16_t *dst, size_t max_units) {
+    size_t n = 0;
+    const unsigned char *p = reinterpret_cast<const unsigned char *>(src);
+    while (*p && n + 1 < max_units) {
+        uint32_t cp = 0;
+        if (*p < 0x80) {
+            cp = *p++;
+        } else if ((*p & 0xE0) == 0xC0 && (p[1] & 0xC0) == 0x80) {
+            cp = (static_cast<uint32_t>(*p & 0x1F) << 6) | (p[1] & 0x3F);
+            p += 2;
+        } else if ((*p & 0xF0) == 0xE0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) {
+            cp = (static_cast<uint32_t>(*p & 0x0F) << 12) | (static_cast<uint32_t>(p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+            p += 3;
+        } else if ((*p & 0xF8) == 0xF0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80) {
+            cp = (static_cast<uint32_t>(*p & 0x07) << 18) | (static_cast<uint32_t>(p[1] & 0x3F) << 12) |
+                 (static_cast<uint32_t>(p[2] & 0x3F) << 6) | (p[3] & 0x3F);
+            p += 4;
+        } else {
+            p++;
+            continue;
+        }
+        if (cp >= 0x10000) {
+            if (n + 2 >= max_units) break;
+            cp -= 0x10000;
+            dst[n++] = static_cast<uint16_t>(0xD800 + (cp >> 10));
+            dst[n++] = static_cast<uint16_t>(0xDC00 + (cp & 0x3FF));
+        } else {
+            dst[n++] = static_cast<uint16_t>(cp);
+        }
+    }
+    dst[n] = 0;
+    return n;
+}
+
+std::string utf16ToUtf8(const uint16_t *src, size_t max_units) {
+    std::string out;
+    for (size_t i = 0; i < max_units && src[i]; i++) {
+        uint32_t cp = src[i];
+        if (cp >= 0xD800 && cp < 0xDC00 && i + 1 < max_units && src[i + 1] >= 0xDC00 && src[i + 1] < 0xE000) {
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (src[i + 1] - 0xDC00);
+            i++;
+        }
+        if (cp < 0x80) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+    return out;
+}
+
+std::string pickerJoin(const std::string &dir, const std::string &name) {
+    if (dir.empty()) return name;
+    if (dir.back() == ':' || dir.back() == '/') return dir + name;
+    return dir + "/" + name;
+}
+
+std::string pickerParent(const std::string &dir) {
+    size_t colon = dir.find(':');
+    size_t slash = dir.find_last_of('/');
+    if (slash != std::string::npos && colon != std::string::npos && slash > colon) {
+        return dir.substr(0, slash);
+    }
+    if (colon != std::string::npos && colon + 1 < dir.size()) {
+        return dir.substr(0, colon + 1);
+    }
+    return std::string();
+}
+
+bool pickerAccepts(int mode, const std::string &name) {
+    if (mode < 3) {
+        return hasExtCi(name, ".png") || hasExtCi(name, ".jpg") || hasExtCi(name, ".jpeg");
+    }
+    return hasExtCi(name, ".iso") || hasExtCi(name, ".cso") || hasExtCi(name, ".dax") ||
+           hasExtCi(name, ".zso") || hasExtCi(name, ".pbp");
+}
 
 std::string toLowerAscii(const std::string &s) {
     std::string r = s;
@@ -72,10 +171,20 @@ bool drawCustomImageCombo(const char *combo_id,
             cur_idx = static_cast<int>(i) + offset;
         }
     }
+    bool external = (!target_name.empty() && target_name != "@BG" && target_name.find(':') != std::string::npos);
+    std::string ext_label;
+    int ext_idx = -1;
+    if (external) {
+        size_t sl = target_name.find_last_of('/');
+        ext_label = std::string("* ") + (sl == std::string::npos ? target_name : target_name.substr(sl + 1));
+        ext_idx = static_cast<int>(items.size());
+        items.push_back(ext_label.c_str());
+        cur_idx = ext_idx;
+    }
     ImGui::PushItemWidth(rw);
     bool changed = ImGui::Combo(combo_id, &cur_idx, items.data(), static_cast<int>(items.size()));
     ImGui::PopItemWidth();
-    if (changed) {
+    if (changed && cur_idx != ext_idx) {
         if (cur_idx <= 0) {
             target_name.clear();
         } else if (allow_use_bg && cur_idx == 1) {
@@ -187,7 +296,9 @@ void BubblixUI::init() {
     sdata.filter_mode = static_cast<int>(filter_mode_);
     sdata.part_filter = static_cast<int>(part_filter_);
     sdata.sort_mode = static_cast<int>(sort_mode_);
+    sdata.auto_check_updates = auto_check_updates_;
     AppSettings::load(sdata);
+    auto_check_updates_ = sdata.auto_check_updates;
     if (sdata.has_saved_lang) {
         I18n::setLang(static_cast<AppLang>(sdata.language));
     }
@@ -214,6 +325,9 @@ void BubblixUI::init() {
         }
     }
     scanner_.startAsyncScan(false, &progress_, !had_cache);
+    if (auto_check_updates_) {
+        startUpdateCheck(true);
+    }
 }
 
 void BubblixUI::saveAppSettings() {
@@ -224,6 +338,7 @@ void BubblixUI::saveAppSettings() {
     sdata.filter_mode = static_cast<int>(filter_mode_);
     sdata.part_filter = static_cast<int>(part_filter_);
     sdata.sort_mode = static_cast<int>(sort_mode_);
+    sdata.auto_check_updates = auto_check_updates_;
     AppSettings::save(sdata);
 }
 
@@ -257,7 +372,7 @@ void BubblixUI::triggerDownloadMissingHdBatch() {
     std::vector<std::string> ids;
     std::unordered_set<std::string> seen;
     for (const auto &g : games_) {
-        if (!g.game_id.empty() && seen.insert(g.game_id).second) {
+        if (!g.game_id.empty() && !g.is_orphan && seen.insert(g.game_id).second) {
             ids.push_back(g.game_id);
         }
     }
@@ -308,6 +423,9 @@ void BubblixUI::rebuildFilteredIndices() {
                 break;
             case FilterMode::MISSING:
                 type_ok = !g.has_bubble;
+                break;
+            case FilterMode::ORPHANS:
+                type_ok = g.is_orphan;
                 break;
             default:
                 break;
@@ -414,6 +532,13 @@ void BubblixUI::beginInputFrame(const SceCtrlData &pad,
     std::memset(io.NavInputs, 0, sizeof(io.NavInputs));
     io.MouseWheel = 0.0f;
 
+    if (ime_active_) {
+        io.MouseDrawCursor = false;
+        io.MousePos = ImVec2(-FLT_MAX, -FLT_MAX);
+        io.MouseDown[0] = false;
+        return;
+    }
+
     uint32_t pressed = pad.buttons & ~prev_buttons;
     uint32_t ok_mask = I18n::isConfirmCross() ? SCE_CTRL_CROSS : SCE_CTRL_CIRCLE;
     uint32_t cancel_mask = I18n::isConfirmCross() ? SCE_CTRL_CIRCLE : SCE_CTRL_CROSS;
@@ -494,12 +619,25 @@ void BubblixUI::beginInputFrame(const SceCtrlData &pad,
         return;
     }
     if (progress_.finished.load() && progress_.show_modal.load()) {
-        if (!pointer_mode_) {
-            if (pressed & (ok_mask | cancel_mask)) {
-                progress_.finished = false;
-                focus_panel_pending_ = true;
-                wait_ok_release_ = true;
-            }
+        if (pressed & (ok_mask | cancel_mask)) {
+            progress_.finished = false;
+            focus_panel_pending_ = true;
+            wait_ok_release_ = true;
+        }
+        return;
+    }
+
+    if (show_batch_warn_modal_) {
+        if (pressed & SCE_CTRL_CIRCLE) {
+            show_batch_warn_modal_ = false;
+            focus_panel_pending_ = true;
+            wait_ok_release_ = true;
+            return;
+        }
+        if (!pointer_mode_ && (pressed & SCE_CTRL_CROSS)) {
+            executeBatchWarn();
+            wait_ok_release_ = true;
+            return;
         }
         return;
     }
@@ -508,6 +646,26 @@ void BubblixUI::beginInputFrame(const SceCtrlData &pad,
         if (!pointer_mode_) {
             if (pressed & cancel_mask) {
                 show_reboot_modal_ = false;
+                focus_panel_pending_ = true;
+                wait_ok_release_ = true;
+                return;
+            }
+            io.NavInputs[ImGuiNavInput_DpadUp] = (pad.buttons & SCE_CTRL_UP) ? 1.0f : 0.0f;
+            io.NavInputs[ImGuiNavInput_DpadDown] = (pad.buttons & SCE_CTRL_DOWN) ? 1.0f : 0.0f;
+            io.NavInputs[ImGuiNavInput_DpadLeft] = (pad.buttons & SCE_CTRL_LEFT) ? 1.0f : 0.0f;
+            io.NavInputs[ImGuiNavInput_DpadRight] = (pad.buttons & SCE_CTRL_RIGHT) ? 1.0f : 0.0f;
+            if (!wait_ok_release_ && (pad.buttons & ok_mask)) {
+                io.NavInputs[ImGuiNavInput_Activate] = 1.0f;
+            }
+        }
+        return;
+    }
+
+    if (show_update_modal_ || show_file_picker_) {
+        if (!pointer_mode_) {
+            if (pressed & cancel_mask) {
+                show_update_modal_ = false;
+                show_file_picker_ = false;
                 focus_panel_pending_ = true;
                 wait_ok_release_ = true;
                 return;
@@ -859,7 +1017,7 @@ void BubblixUI::drawLeftLibraryPanel() {
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, is_panel_focused ? 2.0f : 1.0f);
     ImGui::BeginChild("LeftPanel", ImVec2(392.0f, 442.0f), true, ImGuiWindowFlags_NoScrollbar);
     if (ImGui::IsWindowFocused()) any_known_window_focused_ = true;
-    if (!show_reboot_modal_ && !progress_.active.load() && !progress_.finished.load() &&
+    if (!show_reboot_modal_ && !show_batch_warn_modal_ && !progress_.active.load() && !progress_.finished.load() &&
         ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
         ImGui::IsMouseClicked(0)) {
         active_panel_ = 0;
@@ -869,11 +1027,9 @@ void BubblixUI::drawLeftLibraryPanel() {
     left_filter_bottom_focused_ = false;
     left_filter_row2_right_focused_ = false;
 
-    ImGui::PushItemWidth(264.0f);
-    if (ImGui::InputText("##Search", search_buf_, sizeof(search_buf_))) {
+    if (imeButton("Search", search_buf_, I18n::tr(StrKey::SEARCH_HINT), 264.0f, 1)) {
     }
     if (ImGui::IsItemFocused()) left_filter_any_focused_ = true;
-    ImGui::PopItemWidth();
     if (std::strcmp(search_buf_, prev_search_buf_) != 0) {
         std::snprintf(prev_search_buf_, sizeof(prev_search_buf_), "%s", search_buf_);
         rebuildFilteredIndices();
@@ -901,17 +1057,18 @@ void BubblixUI::drawLeftLibraryPanel() {
     ImGui::PopItemWidth();
 
     ImGui::SameLine(0.0f, 6.0f);
-    const char *flt_labels[6] = {
+    const char *flt_labels[7] = {
         I18n::tr(StrKey::FILTER_ALL),
         I18n::tr(StrKey::FILTER_PSP),
         I18n::tr(StrKey::FILTER_PS1),
         I18n::tr(StrKey::FILTER_HOMEBREW),
         I18n::tr(StrKey::FILTER_INSTALLED),
-        I18n::tr(StrKey::FILTER_MISSING)
+        I18n::tr(StrKey::FILTER_MISSING),
+        I18n::tr(StrKey::FILTER_ORPHANS)
     };
     ImGui::PushItemWidth(136.0f);
     int f_idx = static_cast<int>(filter_mode_);
-    if (ImGui::Combo("##TypeFilter", &f_idx, flt_labels, 6)) {
+    if (ImGui::Combo("##TypeFilter", &f_idx, flt_labels, 7)) {
         filter_mode_ = static_cast<FilterMode>(f_idx);
         saveAppSettings();
         rebuildFilteredIndices();
@@ -1002,26 +1159,30 @@ void BubblixUI::drawLeftLibraryPanel() {
 
     ImGui::Separator();
 
-    ImGui::BeginChild("GameListScroll", ImVec2(372.0f, 322.0f), false, ImGuiWindowFlags_NoNav);
+    ImGui::BeginChild("GameListScroll", ImVec2(372.0f, 322.0f), false, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoNav);
+    const float row_h = 44.0f;
+    const float row_w = 356.0f;
+    const float view_h = ImGui::GetWindowHeight();
+    const int total_items = static_cast<int>(filtered_indices_.size());
+    const float content_h = static_cast<float>(total_items) * row_h;
+    float max_scroll = content_h > view_h ? content_h - view_h : 0.0f;
+    ImVec2 list_origin = ImGui::GetCursorScreenPos();
     if (active_panel_ == 0 && !pointer_mode_ && rstick_scroll_delta_ != 0.0f) {
-        float max_s = ImGui::GetScrollMaxY();
-        float ns = ImGui::GetScrollY() + rstick_scroll_delta_;
-        if (ns < 0.0f) ns = 0.0f;
-        if (ns > max_s) ns = max_s;
-        ImGui::SetScrollY(ns);
+        list_scroll_target_ += rstick_scroll_delta_;
+        list_follow_sel_ = false;
     }
     if (ImGui::IsWindowFocused()) any_known_window_focused_ = true;
     ImGuiIO &list_io = ImGui::GetIO();
     ImVec2 lp0 = ImGui::GetWindowPos();
     ImVec2 lp1(lp0.x + ImGui::GetWindowWidth(), lp0.y + ImGui::GetWindowHeight());
-    if (!pointer_mode_ && !show_reboot_modal_ && !progress_.active.load() && !progress_.finished.load()) {
+    if (!pointer_mode_ && !show_reboot_modal_ && !show_batch_warn_modal_ && !progress_.active.load() && !progress_.finished.load()) {
         if (list_io.MouseDown[0]) {
             if (!drag_list_active_) {
                 if (ImGui::IsMouseHoveringRect(lp0, lp1, false)) {
                     drag_list_active_ = true;
                     drag_list_moved_ = false;
                     drag_list_start_y_ = list_io.MousePos.y;
-                    drag_list_start_scroll_ = ImGui::GetScrollY();
+                    drag_list_start_scroll_ = list_scroll_;
                     active_panel_ = 0;
                     left_focus_zone_ = 1;
                 }
@@ -1029,39 +1190,74 @@ void BubblixUI::drawLeftLibraryPanel() {
                 float dy = list_io.MousePos.y - drag_list_start_y_;
                 if (std::fabs(dy) > 7.0f) {
                     drag_list_moved_ = true;
-                    float max_s = ImGui::GetScrollMaxY();
                     float ns = drag_list_start_scroll_ - dy;
                     if (ns < 0.0f) ns = 0.0f;
-                    if (ns > max_s) ns = max_s;
-                    ImGui::SetScrollY(ns);
+                    if (ns > max_scroll) ns = max_scroll;
+                    list_scroll_ = ns;
+                    list_scroll_target_ = ns;
+                    list_follow_sel_ = false;
                 }
             }
         }
     }
+    if (list_scroll_target_ < 0.0f) list_scroll_target_ = 0.0f;
+    if (list_scroll_target_ > max_scroll) list_scroll_target_ = max_scroll;
     if (filtered_indices_.empty()) {
+        list_scroll_ = 0.0f;
+        list_scroll_target_ = 0.0f;
+        list_follow_sel_ = true;
+        scroll_to_selected_ = false;
         ImGui::SetCursorPosY(130.0f);
         ImGui::TextWrapped("%s", I18n::tr(StrKey::NO_GAMES_FOUND));
     } else {
-        const float row_h = 44.0f;
-        const float row_w = 356.0f;
-        if (scroll_to_selected_ && selected_filtered_pos_ >= 0) {
-            float target_y = static_cast<float>(selected_filtered_pos_) * row_h;
-            float sy = ImGui::GetScrollY();
-            float wh = ImGui::GetWindowHeight();
-            if (target_y < sy) ImGui::SetScrollY(target_y);
-            else if (target_y + row_h > sy + wh) ImGui::SetScrollY(target_y + row_h - wh);
+        if (scroll_to_selected_) {
             scroll_to_selected_ = false;
+            list_follow_sel_ = true;
+            if (selected_filtered_pos_ >= 0 && selected_filtered_pos_ < total_items) {
+                float center_y = static_cast<float>(selected_filtered_pos_) * row_h - (view_h - row_h) * 0.5f;
+                if (center_y < 0.0f) center_y = 0.0f;
+                if (center_y > max_scroll) center_y = max_scroll;
+                list_scroll_target_ = center_y;
+            }
         }
+        if (list_scroll_target_ < 0.0f) list_scroll_target_ = 0.0f;
+        if (list_scroll_target_ > max_scroll) list_scroll_target_ = max_scroll;
+        float scroll_diff = list_scroll_target_ - list_scroll_;
+        if (std::fabs(scroll_diff) > 0.5f) {
+            float ease = 1.0f - std::exp(-24.0f * ImGui::GetIO().DeltaTime);
+            list_scroll_ += scroll_diff * ease;
+        } else {
+            list_scroll_ = list_scroll_target_;
+        }
+        if (list_follow_sel_ && selected_filtered_pos_ >= 0 && selected_filtered_pos_ < total_items) {
+            float sel_top = static_cast<float>(selected_filtered_pos_) * row_h;
+            float keep_min = sel_top + row_h - view_h;
+            if (keep_min < 0.0f) keep_min = 0.0f;
+            float keep_max = sel_top;
+            if (keep_max > max_scroll) keep_max = max_scroll;
+            if (list_scroll_ < keep_min) {
+                list_scroll_ = keep_min;
+                if (list_scroll_target_ < keep_min) list_scroll_target_ = keep_min;
+            }
+            if (list_scroll_ > keep_max) {
+                list_scroll_ = keep_max;
+                if (list_scroll_target_ > keep_max) list_scroll_target_ = keep_max;
+            }
+        }
+        if (list_scroll_ < 0.0f) list_scroll_ = 0.0f;
+        if (list_scroll_ > max_scroll) list_scroll_ = max_scroll;
 
-        ImGuiListClipper clipper(static_cast<int>(filtered_indices_.size()), row_h);
-        while (clipper.Step()) {
-            for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; row++) {
+        int first_row = static_cast<int>(list_scroll_ / row_h);
+        if (first_row < 0) first_row = 0;
+        int last_row = static_cast<int>((list_scroll_ + view_h) / row_h) + 1;
+        if (last_row > total_items) last_row = total_items;
+        for (int row = first_row; row < last_row; row++) {
                 int game_idx = filtered_indices_[row];
                 GameEntry &g = games_[game_idx];
                 bool is_sel = (row == selected_filtered_pos_);
 
                 ImGui::PushID(g.uid);
-                ImVec2 row_min = ImGui::GetCursorScreenPos();
+                ImVec2 row_min(list_origin.x, list_origin.y + static_cast<float>(row) * row_h - list_scroll_);
                 ImVec2 row_max(row_min.x + row_w, row_min.y + row_h - 4.0f);
                 ImDrawList *dl = ImGui::GetWindowDrawList();
 
@@ -1105,14 +1301,14 @@ void BubblixUI::drawLeftLibraryPanel() {
                     dl->AddText(ImVec2(text_x, row_min.y + 4.0f), IM_COL32(236, 246, 255, 255), t_str.c_str());
                 }
 
-                std::string sub = g.game_id + " | " + g.partition;
+                std::string sub = g.is_orphan ? std::string(I18n::tr(StrKey::ORPHAN_WARNING)) : (g.game_id + " | " + g.partition);
                 std::string s_str = truncateToWidth(sub.c_str(), title_max_w);
-                dl->AddText(ImVec2(text_x, row_min.y + 21.0f), IM_COL32(138, 162, 192, 255), s_str.c_str());
+                dl->AddText(ImVec2(text_x, row_min.y + 21.0f), g.is_orphan ? IM_COL32(255, 120, 110, 255) : IM_COL32(138, 162, 192, 255), s_str.c_str());
 
                 if (g.has_bubble) {
                     ImVec2 st_min(row_max.x - 82.0f, row_min.y + 9.0f);
                     ImVec2 st_max(row_max.x - 6.0f, row_min.y + 30.0f);
-                    dl->AddRectFilled(st_min, st_max, IM_COL32(22, 175, 118, 220), 4.0f, ImDrawCornerFlags_All);
+                    dl->AddRectFilled(st_min, st_max, g.is_orphan ? IM_COL32(190, 60, 56, 230) : IM_COL32(22, 175, 118, 220), 4.0f, ImDrawCornerFlags_All);
                     std::string b_tid = truncateToWidth(g.bubble_title_id.c_str(), 72.0f);
                     ImVec2 st_tsz = ImGui::CalcTextSize(b_tid.c_str());
                     dl->AddText(ImVec2(st_min.x + (76.0f - st_tsz.x) * 0.5f, st_min.y + (21.0f - st_tsz.y) * 0.5f),
@@ -1128,9 +1324,20 @@ void BubblixUI::drawLeftLibraryPanel() {
                     active_panel_ = 0;
                     left_focus_zone_ = 1;
                 }
-                ImGui::SetCursorScreenPos(ImVec2(row_min.x, row_min.y + row_h));
                 ImGui::PopID();
-            }
+        }
+
+        if (max_scroll > 0.0f) {
+            ImDrawList *sb_dl = ImGui::GetWindowDrawList();
+            float sb_x = list_origin.x + ImGui::GetWindowWidth() - 9.0f;
+            float sb_top = list_origin.y + 2.0f;
+            float sb_h = view_h - 4.0f;
+            float thumb_h = sb_h * (view_h / content_h);
+            if (thumb_h < 24.0f) thumb_h = 24.0f;
+            if (thumb_h > sb_h) thumb_h = sb_h;
+            float thumb_y = sb_top + (sb_h - thumb_h) * (list_scroll_ / max_scroll);
+            sb_dl->AddRectFilled(ImVec2(sb_x, sb_top), ImVec2(sb_x + 5.0f, sb_top + sb_h), IM_COL32(10, 16, 26, 110), 2.5f);
+            sb_dl->AddRectFilled(ImVec2(sb_x, thumb_y), ImVec2(sb_x + 5.0f, thumb_y + thumb_h), IM_COL32(0, 178, 224, 190), 2.5f);
         }
     }
     if (!list_io.MouseDown[0]) {
@@ -1155,7 +1362,7 @@ void BubblixUI::drawCenterPreviewPanel() {
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, is_panel_focused ? 2.0f : 1.0f);
     ImGui::BeginChild("CenterPanel", ImVec2(254.0f, 442.0f), true, ImGuiWindowFlags_NoScrollbar);
     if (ImGui::IsWindowFocused()) any_known_window_focused_ = true;
-    if (!show_reboot_modal_ && !progress_.active.load() && !progress_.finished.load() &&
+    if (!show_reboot_modal_ && !show_batch_warn_modal_ && !progress_.active.load() && !progress_.finished.load() &&
         ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
         ImGui::IsMouseClicked(0)) {
         active_panel_ = 1;
@@ -1181,14 +1388,28 @@ void BubblixUI::drawCenterPreviewPanel() {
                            (editor_cfg_.custom_icon_path.empty() ? std::string() : ("_m" + editor_cfg_.custom_icon_path));
     std::string bg_key = "bg_" + g.path + "_" + g.game_id + "_c" + std::to_string(editor_cfg_.bg_color) +
                          (editor_cfg_.custom_bg_path.empty() ? std::string() : ("_m" + editor_cfg_.custom_bg_path));
-    GLuint icon_tex = tex_cache_.getOrRequest(icon_key, g.path, g.type, g.game_id, false, 0, editor_cfg_.custom_icon_path);
-    GLuint bg_tex = tex_cache_.getOrRequest(bg_key, g.path, g.type, g.game_id, true, editor_cfg_.bg_color, editor_cfg_.custom_bg_path);
+    GLuint icon_tex = tex_cache_.getOrRequest(icon_key, g.path, g.type, g.game_id, 0, 0, editor_cfg_.custom_icon_path);
+    GLuint bg_tex = tex_cache_.getOrRequest(bg_key, g.path, g.type, g.game_id, 1, editor_cfg_.bg_color, editor_cfg_.custom_bg_path);
+    GLuint start_tex = 0;
+    if (preview_mode_ == 1) {
+        std::string st_key = "st_" + g.path + "_" + g.game_id + "_c" + std::to_string(editor_cfg_.bg_color) +
+                             "_s" + editor_cfg_.custom_startup_path + "_b" + editor_cfg_.custom_bg_path;
+        start_tex = tex_cache_.getOrRequest(st_key, g.path, g.type, g.game_id, 2, editor_cfg_.bg_color,
+                                            editor_cfg_.custom_startup_path, editor_cfg_.custom_bg_path);
+    }
 
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 card_min = ImGui::GetCursorScreenPos();
     ImVec2 card_max(card_min.x + cw, card_min.y + 132.0f);
 
-    if (bg_tex != 0) {
+    if (preview_mode_ == 1) {
+        if (start_tex != 0) {
+            dl->AddImageRounded(reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(start_tex)),
+                                card_min, card_max, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 8.0f, ImDrawCornerFlags_All);
+        } else {
+            dl->AddRectFilled(card_min, card_max, IM_COL32(20, 28, 44, 255), 8.0f, ImDrawCornerFlags_All);
+        }
+    } else if (bg_tex != 0) {
         dl->AddImageRounded(reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(bg_tex)),
                             card_min, card_max, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 8.0f, ImDrawCornerFlags_All);
         dl->AddRectFilled(card_min, card_max, IM_COL32(10, 14, 24, 95), 8.0f, ImDrawCornerFlags_All);
@@ -1199,16 +1420,41 @@ void BubblixUI::drawCenterPreviewPanel() {
 
     ImVec2 ico_c(card_min.x + cw * 0.5f, card_min.y + 66.0f);
     float ico_r = 42.0f;
-    ImVec2 ico_min(ico_c.x - ico_r, ico_c.y - ico_r);
-    ImVec2 ico_max(ico_c.x + ico_r, ico_c.y + ico_r);
-    dl->AddCircleFilled(ImVec2(ico_c.x, ico_c.y + 2.0f), ico_r + 3.0f, IM_COL32(0, 0, 0, 130), 32);
-    if (icon_tex != 0) {
-        dl->AddImageRounded(reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(icon_tex)),
-                            ico_min, ico_max, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, ico_r, ImDrawCornerFlags_All);
-    } else {
-        dl->AddCircleFilled(ico_c, ico_r, IM_COL32(26, 44, 68, 255), 32);
+    if (preview_mode_ == 0) {
+        ImVec2 ico_min(ico_c.x - ico_r, ico_c.y - ico_r);
+        ImVec2 ico_max(ico_c.x + ico_r, ico_c.y + ico_r);
+        dl->AddCircleFilled(ImVec2(ico_c.x, ico_c.y + 2.0f), ico_r + 3.0f, IM_COL32(0, 0, 0, 130), 32);
+        if (icon_tex != 0) {
+            dl->AddImageRounded(reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(icon_tex)),
+                                ico_min, ico_max, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, ico_r, ImDrawCornerFlags_All);
+        } else {
+            dl->AddCircleFilled(ico_c, ico_r, IM_COL32(26, 44, 68, 255), 32);
+        }
+        dl->AddCircle(ico_c, ico_r + 1.0f, IM_COL32(0, 224, 255, 220), 32, 2.0f);
     }
-    dl->AddCircle(ico_c, ico_r + 1.0f, IM_COL32(0, 224, 255, 220), 32, 2.0f);
+
+    const char *pill_lbl[2] = {I18n::tr(StrKey::PREVIEW_MODE_BG), I18n::tr(StrKey::PREVIEW_MODE_START)};
+    float pill_x = card_max.x - 6.0f;
+    for (int pi = 1; pi >= 0; pi--) {
+        ImVec2 ts = ImGui::CalcTextSize(pill_lbl[pi]);
+        float pw = ts.x + 14.0f;
+        ImVec2 pmin(pill_x - pw, card_min.y + 6.0f);
+        ImVec2 pmax(pill_x, card_min.y + 24.0f);
+        ImGui::SetCursorScreenPos(pmin);
+        char pid[24];
+        std::snprintf(pid, sizeof(pid), "##PrevMode%d", pi);
+        if (ImGui::InvisibleButton(pid, ImVec2(pw, 18.0f))) {
+            preview_mode_ = pi;
+        }
+        bool pill_on = (preview_mode_ == pi);
+        bool pill_hot = ImGui::IsItemFocused() || ImGui::IsItemHovered();
+        dl->AddRectFilled(pmin, pmax, pill_on ? IM_COL32(0, 170, 220, 235) : IM_COL32(12, 18, 30, 200), 9.0f, ImDrawCornerFlags_All);
+        if (pill_hot) {
+            dl->AddRect(pmin, pmax, IM_COL32(255, 255, 255, 235), 9.0f, ImDrawCornerFlags_All, 1.5f);
+        }
+        dl->AddText(ImVec2(pmin.x + 7.0f, pmin.y + (18.0f - ts.y) * 0.5f), IM_COL32(240, 250, 255, 255), pill_lbl[pi]);
+        pill_x -= pw + 4.0f;
+    }
 
     ImGui::SetCursorScreenPos(ImVec2(card_min.x, card_max.y + 8.0f));
     drawTruncatedText(editor_title_buf_[0] ? editor_title_buf_ : g.title.c_str(), cw, IM_COL32(240, 248, 255, 255));
@@ -1225,7 +1471,19 @@ void BubblixUI::drawCenterPreviewPanel() {
     drawTruncatedText(size_str.c_str(), cw, IM_COL32(0, 210, 255, 230));
 
     ImGui::Spacing();
-    if (g.has_bubble) {
+    if (g.is_orphan) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + cw);
+        ImGui::TextColored(ImVec4(1.0f, 0.46f, 0.42f, 1.0f), "%s", I18n::tr(StrKey::ORPHAN_WARNING));
+        ImGui::PopTextWrapPos();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.70f, 0.40f, 0.06f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.90f, 0.54f, 0.10f, 1.0f));
+        std::string rep_lbl = truncateToWidth(I18n::tr(StrKey::BTN_REPAIR_PATH), cw - 12.0f) + "##CenterRepairBtn";
+        if (ImGui::Button(rep_lbl.c_str(), ImVec2(cw, 34.0f))) {
+            openFilePicker(3);
+        }
+        if (set_def_item) ImGui::SetItemDefaultFocus();
+        ImGui::PopStyleColor(2);
+    } else if (g.has_bubble) {
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.05f, 0.56f, 0.42f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.08f, 0.72f, 0.52f, 1.0f));
         std::string start_lbl = truncateToWidth(I18n::tr(StrKey::LIVEAREA_START), cw - 12.0f) + "##CenterStartBtn";
@@ -1255,12 +1513,14 @@ void BubblixUI::drawCenterPreviewPanel() {
         ImGui::PopStyleColor(2);
     }
 
-    std::string hd_lbl = truncateToWidth(I18n::tr(StrKey::DOWNLOAD_HD), cw - 12.0f) + "##CenterHdBtn";
-    if (ImGui::Button(hd_lbl.c_str(), ImVec2(cw, 28.0f))) {
-        active_dl_batch_ = false;
-        active_dl_game_id_ = g.game_id;
-        active_dl_refresh_ = true;
-        downloader_.startDownloadAssets(g.game_id, cover_url_buf_, &progress_);
+    if (!g.is_orphan) {
+        std::string hd_lbl = truncateToWidth(I18n::tr(StrKey::DOWNLOAD_HD), cw - 12.0f) + "##CenterHdBtn";
+        if (ImGui::Button(hd_lbl.c_str(), ImVec2(cw, 28.0f))) {
+            active_dl_batch_ = false;
+            active_dl_game_id_ = g.game_id;
+            active_dl_refresh_ = true;
+            downloader_.startDownloadAssets(g.game_id, cover_url_buf_, &progress_);
+        }
     }
 
     bool do_toggle_fav = false;
@@ -1305,7 +1565,7 @@ void BubblixUI::drawRightInspectorPanel() {
         if (ns > max_s) ns = max_s;
         ImGui::SetScrollY(ns);
     }
-    if (!show_reboot_modal_ && !progress_.active.load() && !progress_.finished.load() &&
+    if (!show_reboot_modal_ && !show_batch_warn_modal_ && !progress_.active.load() && !progress_.finished.load() &&
         ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
         ImGui::IsMouseClicked(0)) {
         active_panel_ = 2;
@@ -1346,10 +1606,35 @@ void BubblixUI::drawRightInspectorPanel() {
             std::string id_info = g.game_id + "  |  " + (g.has_bubble ? g.bubble_title_id : "New BBLX");
             drawTruncatedText(id_info.c_str(), rw, IM_COL32(0, 210, 255, 255));
 
+            if (g.is_orphan) {
+                ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + rw);
+                ImGui::TextColored(ImVec4(1.0f, 0.46f, 0.42f, 1.0f), "%s", I18n::tr(StrKey::ORPHAN_WARNING));
+                ImGui::PopTextWrapPos();
+                drawTruncatedText(g.path.c_str(), rw, IM_COL32(150, 175, 200, 255));
+                ImGui::Spacing();
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.70f, 0.40f, 0.06f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.90f, 0.54f, 0.10f, 1.0f));
+                std::string orp_rep = truncateToWidth(I18n::tr(StrKey::BTN_REPAIR_PATH), rw - 12.0f) + "##RightRepairBtn";
+                if (ImGui::Button(orp_rep.c_str(), ImVec2(rw, 30.0f))) {
+                    openFilePicker(3);
+                }
+                ImGui::PopStyleColor(2);
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.65f, 0.16f, 0.22f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.85f, 0.22f, 0.28f, 1.0f));
+                std::string orp_del = truncateToWidth(I18n::tr(StrKey::DELETE_BUBBLE), rw - 12.0f) + "##RightOrphanDelBtn";
+                if (ImGui::Button(orp_del.c_str(), ImVec2(rw, 28.0f))) {
+                    bubble_mgr_.startUninstall(g.bubble_title_id, &progress_);
+                }
+                ImGui::PopStyleColor(2);
+                last_right_tab_ = right_tab_;
+                ImGui::EndChild();
+                ImGui::PopStyleVar();
+                ImGui::PopStyleColor();
+                return;
+            }
+
             ImGui::TextDisabled("%s", I18n::tr(StrKey::FIELD_TITLE));
-            ImGui::PushItemWidth(rw);
-            ImGui::InputText("##BubbleTitle", editor_title_buf_, sizeof(editor_title_buf_));
-            ImGui::PopItemWidth();
+            imeButton("BubbleTitle", editor_title_buf_, I18n::tr(StrKey::FIELD_TITLE), rw, 2);
 
             ImGui::TextDisabled("%s", I18n::tr(StrKey::FIELD_TEMPLATE_STYLE));
             const char *tpls[] = {"a1 (Standard)", "a2 (Compact)", "a3 (Frame)", "a4 (Minimal)", "a5 (Grid)", "psmobile (Title)"};
@@ -1432,14 +1717,30 @@ void BubblixUI::drawRightInspectorPanel() {
                     ImGui::PopItemWidth();
                 }
 
+                const float browse_w = 64.0f;
+                const float combo_w = rw - browse_w - 6.0f;
+                std::string browse_txt = truncateToWidth(I18n::tr(StrKey::BTN_BROWSE), browse_w - 10.0f);
+
                 ImGui::TextDisabled("%s", I18n::tr(StrKey::FIELD_CUSTOM_ICON));
-                drawCustomImageCombo("##CustomIcon", rw, custom_images_, editor_cfg_.custom_icon_path);
+                drawCustomImageCombo("##CustomIcon", combo_w, custom_images_, editor_cfg_.custom_icon_path);
+                ImGui::SameLine(0.0f, 6.0f);
+                if (ImGui::Button((browse_txt + "##BrowseIcon").c_str(), ImVec2(browse_w, 0.0f))) {
+                    openFilePicker(0);
+                }
 
                 ImGui::TextDisabled("%s", I18n::tr(StrKey::FIELD_CUSTOM_BG));
-                drawCustomImageCombo("##CustomBg", rw, custom_images_, editor_cfg_.custom_bg_path);
+                drawCustomImageCombo("##CustomBg", combo_w, custom_images_, editor_cfg_.custom_bg_path);
+                ImGui::SameLine(0.0f, 6.0f);
+                if (ImGui::Button((browse_txt + "##BrowseBg").c_str(), ImVec2(browse_w, 0.0f))) {
+                    openFilePicker(1);
+                }
 
                 ImGui::TextDisabled("%s", I18n::tr(StrKey::FIELD_CUSTOM_STARTUP));
-                drawCustomImageCombo("##CustomStart", rw, custom_images_, editor_cfg_.custom_startup_path, true);
+                drawCustomImageCombo("##CustomStart", combo_w, custom_images_, editor_cfg_.custom_startup_path, true);
+                ImGui::SameLine(0.0f, 6.0f);
+                if (ImGui::Button((browse_txt + "##BrowseStart").c_str(), ImVec2(browse_w, 0.0f))) {
+                    openFilePicker(2);
+                }
 
                 ImGui::TextDisabled("%s", I18n::tr(StrKey::FIELD_BG_COLOR));
                 const char *bg_names[21] = {
@@ -1585,15 +1886,33 @@ void BubblixUI::drawRightInspectorPanel() {
 
         ImGui::Spacing();
         ImGui::TextDisabled("%s", I18n::tr(StrKey::SETTINGS_COVER_URL));
-        ImGui::PushItemWidth(rw);
-        if (ImGui::InputText("##CoverRepo", cover_url_buf_, sizeof(cover_url_buf_))) {
-            cover_url_dirty_ = true;
-        }
-        if (cover_url_dirty_ && !ImGui::IsItemActive()) {
+        imeButton("CoverRepo", cover_url_buf_, I18n::tr(StrKey::SETTINGS_COVER_URL), rw, 3);
+
+        ImGui::Spacing();
+        if (ImGui::Checkbox(I18n::tr(StrKey::SETTINGS_AUTO_UPDATE), &auto_check_updates_)) {
             saveAppSettings();
-            cover_url_dirty_ = false;
         }
-        ImGui::PopItemWidth();
+        std::string upd_btn = truncateToWidth(I18n::tr(StrKey::BTN_CHECK_UPDATE), rw - 12.0f) + "##CheckUpdBtn";
+        if (ImGui::Button(upd_btn.c_str(), ImVec2(rw, 26.0f))) {
+            if (!progress_.active.load() && !progress_.finished.load() && !downloader_.isCheckingUpdate()) {
+                startUpdateCheck(false);
+            }
+        }
+        if (update_info_.checked && update_info_.check_ok) {
+            if (update_info_.update_available) {
+                char ubuf[96];
+                std::snprintf(ubuf, sizeof(ubuf), "%s: %s", I18n::tr(StrKey::UPDATE_TITLE), update_info_.latest_version.c_str());
+                std::string upd_open = truncateToWidth(ubuf, rw - 12.0f) + "##OpenUpdBtn";
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.05f, 0.56f, 0.42f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.08f, 0.72f, 0.52f, 1.0f));
+                if (ImGui::Button(upd_open.c_str(), ImVec2(rw, 26.0f))) {
+                    show_update_modal_ = true;
+                }
+                ImGui::PopStyleColor(2);
+            } else {
+                drawTruncatedText(I18n::tr(StrKey::UPDATE_UP_TO_DATE), rw, IM_COL32(62, 230, 138, 255));
+            }
+        }
 
         ImGui::Spacing();
         ImGui::Separator();
@@ -1619,7 +1938,7 @@ void BubblixUI::drawRightInspectorPanel() {
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + rw);
-        ImGui::TextColored(ImVec4(0.0f, 0.85f, 1.0f, 1.0f), "Bubblix Manager v01.00");
+        ImGui::TextColored(ImVec4(0.0f, 0.85f, 1.0f, 1.0f), "Bubblix Manager v01.01");
         ImGui::Text("Title ID: BBLX00000");
         ImGui::Text("Author: theheroGAC");
         ImGui::TextWrapped("Adrenaline v7.0 & v8.0.2 (isage) ABM Engine");
@@ -1724,6 +2043,61 @@ void BubblixUI::drawProgressModal() {
     }
 }
 
+void BubblixUI::drawBatchWarnModal() {
+    bool blocked = progress_.active.load() || progress_.finished.load() || show_reboot_modal_ ||
+                   ImGui::IsPopupOpen("BubblixModal") || ImGui::IsPopupOpen("RebootModal") ||
+                   ImGui::IsPopupOpen("UpdateModal") || ImGui::IsPopupOpen("FilePicker") ||
+                   show_update_modal_ || show_file_picker_;
+    bool want_open = show_batch_warn_modal_ && !blocked;
+    if (want_open && !ImGui::IsPopupOpen("BatchWarnModal")) {
+        ImGui::OpenPopup("BatchWarnModal");
+    }
+    if (!want_open && !ImGui::IsPopupOpen("BatchWarnModal")) return;
+
+    ImGui::SetNextWindowPos(ImVec2(kScreenW * 0.5f, kScreenH * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(480.0f, 220.0f), ImGuiCond_Always);
+
+    if (ImGui::BeginPopupModal("BatchWarnModal", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar)) {
+        if (!want_open) {
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+            return;
+        }
+        ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.24f, 1.0f), "%s", I18n::tr(StrKey::BATCH_WARN_TITLE));
+        ImGui::Separator();
+        ImGui::Spacing();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + 460.0f);
+        ImGui::TextWrapped("%s", I18n::tr(StrKey::BATCH_WARN_MSG));
+        ImGui::PopTextWrapPos();
+        char cnt_buf[96];
+        std::snprintf(cnt_buf, sizeof(cnt_buf), I18n::tr(StrKey::BATCH_WARN_COUNT), batch_warn_count_);
+        drawTruncatedText(cnt_buf, 460.0f, IM_COL32(0, 218, 255, 255));
+        ImGui::Spacing();
+        ImGui::Spacing();
+
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.72f, 0.38f, 0.06f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.90f, 0.50f, 0.10f, 1.0f));
+        std::string go_btn = truncateToWidth(I18n::tr(StrKey::BATCH_WARN_GO), 210.0f) + "##BatchWarnGoBtn";
+        if (ImGui::Button(go_btn.c_str(), ImVec2(224.0f, 34.0f))) {
+            executeBatchWarn();
+            wait_ok_release_ = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::PopStyleColor(2);
+
+        ImGui::SameLine(0.0f, 12.0f);
+        std::string stop_btn = truncateToWidth(I18n::tr(StrKey::BATCH_WARN_STOP), 210.0f) + "##BatchWarnStopBtn";
+        if (ImGui::Button(stop_btn.c_str(), ImVec2(224.0f, 34.0f))) {
+            show_batch_warn_modal_ = false;
+            focus_panel_pending_ = true;
+            wait_ok_release_ = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SetItemDefaultFocus();
+        ImGui::EndPopup();
+    }
+}
+
 void BubblixUI::drawRebootModal() {
     bool blocked_by_op = progress_.active.load() || progress_.finished.load() || ImGui::IsPopupOpen("BubblixModal");
     bool want_open = show_reboot_modal_ && !blocked_by_op;
@@ -1771,26 +2145,382 @@ void BubblixUI::drawRebootModal() {
 }
 
 void BubblixUI::triggerCreateSelectedBatch() {
-    std::vector<GameEntry> targets;
+    int count = 0;
     for (const auto &g : games_) {
-        if (g.selected) targets.push_back(g);
+        if (g.selected && !g.is_orphan) count++;
     }
+    if (count <= 0) return;
+    batch_warn_mode_ = 1;
+    batch_warn_count_ = count;
+    show_batch_warn_modal_ = true;
+}
+
+void BubblixUI::triggerCreateMissingBatch() {
+    int count = 0;
+    for (const auto &g : games_) {
+        if (!g.has_bubble) count++;
+    }
+    if (count <= 0) return;
+    batch_warn_mode_ = 2;
+    batch_warn_count_ = count;
+    show_batch_warn_modal_ = true;
+}
+
+void BubblixUI::executeBatchWarn() {
+    show_batch_warn_modal_ = false;
+    focus_panel_pending_ = true;
+    std::vector<GameEntry> targets;
+    if (batch_warn_mode_ == 1) {
+        for (const auto &g : games_) {
+            if (g.selected && !g.is_orphan) targets.push_back(g);
+        }
+    } else if (batch_warn_mode_ == 2) {
+        for (const auto &g : games_) {
+            if (!g.has_bubble) targets.push_back(g);
+        }
+    }
+    batch_warn_mode_ = 0;
     if (!targets.empty()) {
         bubble_mgr_.startBatchCreate(targets, &progress_);
     }
 }
 
-void BubblixUI::triggerCreateMissingBatch() {
-    std::vector<GameEntry> targets;
-    for (const auto &g : games_) {
-        if (!g.has_bubble) targets.push_back(g);
+void BubblixUI::startUpdateCheck(bool silent) {
+    update_manual_pending_ = !silent;
+    downloader_.startCheckUpdate(kAppVersion, kUpdateApiUrl, silent, &progress_);
+}
+
+void BubblixUI::openIme(int target) {
+    if (ime_active_) return;
+    const char *src = cover_url_buf_;
+    const char *title = I18n::tr(StrKey::SETTINGS_COVER_URL);
+    uint32_t max_len = 250;
+    uint32_t ime_type = SCE_IME_TYPE_URL;
+    if (target == 1) {
+        src = search_buf_;
+        title = I18n::tr(StrKey::SEARCH_HINT);
+        max_len = 100;
+        ime_type = SCE_IME_TYPE_DEFAULT;
+    } else if (target == 2) {
+        src = editor_title_buf_;
+        title = I18n::tr(StrKey::FIELD_TITLE);
+        max_len = 100;
+        ime_type = SCE_IME_TYPE_DEFAULT;
     }
-    if (!targets.empty()) {
-        bubble_mgr_.startBatchCreate(targets, &progress_);
+
+    std::memset(ime_buf_, 0, sizeof(ime_buf_));
+    std::memset(ime_init_, 0, sizeof(ime_init_));
+    std::memset(ime_title_, 0, sizeof(ime_title_));
+    utf8ToUtf16(src, ime_init_, max_len + 1);
+    utf8ToUtf16(title, ime_title_, 120);
+
+    SceImeDialogParam param;
+    sceImeDialogParamInit(&param);
+    param.supportedLanguages = 0;
+    param.languagesForced = SCE_FALSE;
+    param.type = ime_type;
+    param.option = 0;
+    param.dialogMode = SCE_IME_DIALOG_DIALOG_MODE_WITH_CANCEL;
+    param.textBoxMode = SCE_IME_DIALOG_TEXTBOX_MODE_WITH_CLEAR;
+    param.title = reinterpret_cast<const SceWChar16 *>(ime_title_);
+    param.maxTextLength = max_len;
+    param.initialText = reinterpret_cast<SceWChar16 *>(ime_init_);
+    param.inputTextBuffer = reinterpret_cast<SceWChar16 *>(ime_buf_);
+
+    if (sceImeDialogInit(&param) >= 0) {
+        ime_active_ = true;
+        ime_target_ = target;
+    }
+}
+
+void BubblixUI::pollIme() {
+    if (!ime_active_) return;
+    if (sceImeDialogGetStatus() != SCE_COMMON_DIALOG_STATUS_FINISHED) return;
+
+    SceImeDialogResult res;
+    std::memset(&res, 0, sizeof(res));
+    sceImeDialogGetResult(&res);
+    if (res.button == SCE_IME_DIALOG_BUTTON_ENTER) {
+        std::string out = utf16ToUtf8(ime_buf_, 1024);
+        if (ime_target_ == 1) {
+            std::snprintf(search_buf_, sizeof(search_buf_), "%s", out.c_str());
+        } else if (ime_target_ == 2) {
+            std::snprintf(editor_title_buf_, sizeof(editor_title_buf_), "%s", out.c_str());
+        } else if (ime_target_ == 3) {
+            std::snprintf(cover_url_buf_, sizeof(cover_url_buf_), "%s", out.c_str());
+            saveAppSettings();
+        }
+    }
+    sceImeDialogTerm();
+    ime_active_ = false;
+    ime_target_ = 0;
+    wait_ok_release_ = true;
+    focus_panel_pending_ = true;
+}
+
+bool BubblixUI::imeButton(const char *id, const char *text, const char *hint, float width, int target) {
+    bool empty = (text == nullptr || text[0] == '\0');
+    std::string shown = truncateToWidth(empty ? hint : text, width - 16.0f);
+    if (shown.empty()) shown = " ";
+    std::string lbl = shown + "##" + id;
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.133f, 0.169f, 0.243f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, empty ? ImVec4(0.50f, 0.58f, 0.68f, 1.0f) : ImVec4(0.92f, 0.96f, 1.00f, 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
+    bool clicked = ImGui::Button(lbl.c_str(), ImVec2(width, 0.0f));
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(2);
+    if (clicked && !ime_active_) {
+        openIme(target);
+    }
+    return clicked;
+}
+
+void BubblixUI::loadPickerDir(const std::string &dir) {
+    picker_dir_ = dir;
+    picker_entries_.clear();
+    if (dir.empty()) {
+        static const char *const parts[4] = {"ux0:", "uma0:", "imc0:", "xmc0:"};
+        for (const char *p : parts) {
+            SceUID d = sceIoDopen(p);
+            if (d >= 0) {
+                sceIoDclose(d);
+                PickerEntry e;
+                e.name = p;
+                e.is_dir = true;
+                picker_entries_.push_back(e);
+            }
+        }
+        return;
+    }
+    SceUID dfd = sceIoDopen(dir.c_str());
+    if (dfd < 0) return;
+    SceIoDirent ent;
+    std::memset(&ent, 0, sizeof(ent));
+    while (sceIoDread(dfd, &ent) > 0 && picker_entries_.size() < 500) {
+        if (ent.d_name[0] != '.') {
+            bool is_dir = SCE_S_ISDIR(ent.d_stat.st_mode);
+            if (is_dir || pickerAccepts(picker_mode_, ent.d_name)) {
+                PickerEntry e;
+                e.name = ent.d_name;
+                e.is_dir = is_dir;
+                picker_entries_.push_back(e);
+            }
+        }
+        std::memset(&ent, 0, sizeof(ent));
+    }
+    sceIoDclose(dfd);
+    std::sort(picker_entries_.begin(), picker_entries_.end(), [](const PickerEntry &a, const PickerEntry &b) {
+        if (a.is_dir != b.is_dir) return a.is_dir;
+        return strcasecmp(a.name.c_str(), b.name.c_str()) < 0;
+    });
+}
+
+void BubblixUI::openFilePicker(int mode) {
+    picker_mode_ = mode;
+    std::string start = "ux0:";
+    SceIoStat st;
+    if (mode < 3) {
+        if (sceIoGetstat("ux0:data/Bubblix/custom", &st) >= 0) start = "ux0:data/Bubblix/custom";
+    } else {
+        static const char *const cands[2] = {"ux0:pspemu/ISO", "ux0:pspemu/PSP/GAME"};
+        for (const char *c : cands) {
+            if (sceIoGetstat(c, &st) >= 0) {
+                start = c;
+                break;
+            }
+        }
+    }
+    loadPickerDir(start);
+    show_file_picker_ = true;
+}
+
+void BubblixUI::applyPickedFile(const std::string &full_path) {
+    if (picker_mode_ == 0) {
+        editor_cfg_.custom_icon_path = full_path;
+    } else if (picker_mode_ == 1) {
+        editor_cfg_.custom_bg_path = full_path;
+    } else if (picker_mode_ == 2) {
+        editor_cfg_.custom_startup_path = full_path;
+    } else if (picker_mode_ == 3) {
+        if (selected_filtered_pos_ < 0 || selected_filtered_pos_ >= static_cast<int>(filtered_indices_.size())) return;
+        const GameEntry &g = games_[filtered_indices_[selected_filtered_pos_]];
+        if (g.bubble_title_id.empty()) return;
+        BubbleConfig cfg = g.bubble_cfg;
+        cfg.title_id = g.bubble_title_id;
+        cfg.game_path = full_path;
+        if (hasExtCi(full_path, ".cso")) cfg.game_type = GameType::PSP_CSO;
+        else if (hasExtCi(full_path, ".dax")) cfg.game_type = GameType::PSP_DAX;
+        else if (hasExtCi(full_path, ".zso")) cfg.game_type = GameType::PSP_ZSO;
+        else if (hasExtCi(full_path, ".iso")) cfg.game_type = GameType::PSP_ISO;
+        else if (cfg.game_type != GameType::PS1_PBP && cfg.game_type != GameType::PSP_PSN) cfg.game_type = GameType::PSP_HOMEBREW;
+        if (cfg.title.empty()) cfg.title = g.title;
+        if (cfg.game_id.empty()) cfg.game_id = g.bubble_title_id;
+        std::string boot_path = "ux0:app/" + cfg.title_id + "/data/boot.bin";
+        BubbleManager::writeBootBinFile(boot_path, cfg);
+        BubbleManager::writeBubbleConfigFile(cfg);
+        scanner_.startAsyncScan(true, &progress_);
+    }
+}
+
+void BubblixUI::drawFilePicker() {
+    bool blocked = progress_.active.load() || progress_.finished.load() || show_reboot_modal_ || show_batch_warn_modal_;
+    bool want_open = show_file_picker_ && !blocked;
+    if (want_open && !ImGui::IsPopupOpen("FilePicker")) {
+        ImGui::OpenPopup("FilePicker");
+    }
+    if (!want_open && !ImGui::IsPopupOpen("FilePicker")) return;
+
+    ImGui::SetNextWindowPos(ImVec2(kScreenW * 0.5f, kScreenH * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(600.0f, 380.0f), ImGuiCond_Always);
+
+    if (ImGui::BeginPopupModal("FilePicker", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar)) {
+        if (!want_open) {
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+            return;
+        }
+        ImGui::TextColored(ImVec4(0.0f, 0.85f, 1.0f, 1.0f), "%s", I18n::tr(StrKey::FILE_PICKER_TITLE));
+        std::string path_show = picker_dir_.empty() ? std::string("/") : picker_dir_;
+        drawTruncatedText(path_show.c_str(), 560.0f, IM_COL32(150, 175, 200, 255));
+        ImGui::Separator();
+
+        bool go_dir = false;
+        std::string next_dir;
+        std::string picked_file;
+
+        if (ImGui::Button("[ .. ]##PickUp", ImVec2(270.0f, 28.0f))) {
+            go_dir = true;
+            next_dir = pickerParent(picker_dir_);
+        }
+        ImGui::SameLine(0.0f, 12.0f);
+        std::string cancel_lbl = truncateToWidth(I18n::tr(StrKey::BTN_CANCEL), 250.0f) + "##PickCancel";
+        if (ImGui::Button(cancel_lbl.c_str(), ImVec2(270.0f, 28.0f))) {
+            show_file_picker_ = false;
+            focus_panel_pending_ = true;
+            ImGui::CloseCurrentPopup();
+        }
+
+        for (size_t i = 0; i < picker_entries_.size(); i++) {
+            const PickerEntry &e = picker_entries_[i];
+            std::string label = (e.is_dir ? std::string("> ") : std::string("   ")) + e.name;
+            std::string fit = truncateToWidth(label.c_str(), 550.0f);
+            if (fit.empty()) fit = " ";
+            ImGui::PushID(static_cast<int>(i));
+            if (ImGui::Selectable(fit.c_str(), false)) {
+                if (e.is_dir) {
+                    go_dir = true;
+                    next_dir = pickerJoin(picker_dir_, e.name);
+                } else {
+                    picked_file = pickerJoin(picker_dir_, e.name);
+                }
+            }
+            ImGui::PopID();
+        }
+
+        if (go_dir) {
+            loadPickerDir(next_dir);
+            ImGui::SetScrollY(0.0f);
+        }
+        if (!picked_file.empty()) {
+            show_file_picker_ = false;
+            focus_panel_pending_ = true;
+            wait_ok_release_ = true;
+            ImGui::CloseCurrentPopup();
+            applyPickedFile(picked_file);
+        }
+        ImGui::EndPopup();
+    }
+}
+
+void BubblixUI::drawUpdateModal() {
+    bool blocked = progress_.active.load() || progress_.finished.load() || show_reboot_modal_ || show_file_picker_ ||
+                   show_batch_warn_modal_ ||
+                   ImGui::IsPopupOpen("FilePicker") || ImGui::IsPopupOpen("BubblixModal") || ImGui::IsPopupOpen("RebootModal") ||
+                   ImGui::IsPopupOpen("BatchWarnModal");
+    bool want_open = show_update_modal_ && !blocked;
+    if (want_open && !ImGui::IsPopupOpen("UpdateModal")) {
+        ImGui::OpenPopup("UpdateModal");
+    }
+    if (!want_open && !ImGui::IsPopupOpen("UpdateModal")) return;
+
+    ImGui::SetNextWindowPos(ImVec2(kScreenW * 0.5f, kScreenH * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(480.0f, 280.0f), ImGuiCond_Always);
+
+    if (ImGui::BeginPopupModal("UpdateModal", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar)) {
+        if (!want_open) {
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+            return;
+        }
+        ImGui::TextColored(ImVec4(0.24f, 0.90f, 0.54f, 1.0f), "%s", I18n::tr(StrKey::UPDATE_TITLE));
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        char vbuf[96];
+        std::snprintf(vbuf, sizeof(vbuf), "v%s  ->  %s", "1.01", update_info_.latest_version.c_str());
+        drawTruncatedText(vbuf, 460.0f, IM_COL32(0, 218, 255, 255));
+        if (!update_info_.release_name.empty()) {
+            drawTruncatedText(update_info_.release_name.c_str(), 460.0f, IM_COL32(220, 235, 250, 255));
+        }
+
+        ImGui::BeginChild("UpdNotes", ImVec2(460.0f, 112.0f), true);
+        std::string notes = update_info_.changelog;
+        if (notes.size() > 700) {
+            notes.resize(700);
+            notes += "...";
+        }
+        ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + 440.0f);
+        ImGui::TextWrapped("%s", notes.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::EndChild();
+
+        ImGui::Spacing();
+        bool has_vpk = !update_info_.vpk_url.empty();
+        if (has_vpk) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.05f, 0.56f, 0.42f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.08f, 0.72f, 0.52f, 1.0f));
+            std::string dl_lbl = truncateToWidth(I18n::tr(StrKey::UPDATE_DOWNLOAD_VPK), 210.0f) + "##UpdDlBtn";
+            if (ImGui::Button(dl_lbl.c_str(), ImVec2(224.0f, 34.0f))) {
+                std::string tag;
+                for (char c : update_info_.latest_version) {
+                    bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' || c == '-' || c == '_';
+                    tag.push_back(ok ? c : '_');
+                }
+                std::string dst = "ux0:data/Bubblix/BubblixManager_" + tag + ".vpk";
+                show_update_modal_ = false;
+                focus_panel_pending_ = true;
+                downloader_.startDownloadUpdateVpk(update_info_.vpk_url, dst, &progress_);
+            }
+            ImGui::SetItemDefaultFocus();
+            ImGui::PopStyleColor(2);
+            ImGui::SameLine(0.0f, 12.0f);
+        }
+        std::string cls_lbl = truncateToWidth(I18n::tr(StrKey::BTN_CLOSE), 210.0f) + "##UpdCloseBtn";
+        if (ImGui::Button(cls_lbl.c_str(), ImVec2(has_vpk ? 224.0f : 460.0f, 34.0f))) {
+            show_update_modal_ = false;
+            focus_panel_pending_ = true;
+            ImGui::CloseCurrentPopup();
+        }
+        if (!has_vpk) ImGui::SetItemDefaultFocus();
+        ImGui::EndPopup();
     }
 }
 
 void BubblixUI::render() {
+    pollIme();
+
+    AppUpdateInfo upd_res;
+    if (downloader_.pollUpdateResult(upd_res)) {
+        update_info_ = upd_res;
+        if (upd_res.check_ok && upd_res.update_available) {
+            if (update_manual_pending_ || !update_auto_shown_) {
+                show_update_modal_ = true;
+            }
+            update_auto_shown_ = true;
+        }
+        update_manual_pending_ = false;
+    }
+
     std::vector<GameEntry> scanned;
     if (scanner_.pollScanResult(scanned)) {
         games_ = std::move(scanned);
@@ -1800,6 +2530,7 @@ void BubblixUI::render() {
         if (!filtered_indices_.empty() && !ImGui::IsAnyItemActive()) {
             left_focus_zone_ = 1;
         }
+        scroll_to_selected_ = true;
     }
 
     bool bm_changed = false;
@@ -1855,6 +2586,9 @@ void BubblixUI::render() {
     drawBottomCommandBar();
     drawProgressModal();
     drawRebootModal();
+    drawBatchWarnModal();
+    drawUpdateModal();
+    drawFilePicker();
 
     ImGui::End();
     ImGui::PopStyleVar(2);
@@ -1863,7 +2597,14 @@ void BubblixUI::render() {
                         ImGui::IsAnyItemActive() ||
                         ImGui::IsPopupOpen("BubblixModal") ||
                         ImGui::IsPopupOpen("RebootModal") ||
+                        ImGui::IsPopupOpen("BatchWarnModal") ||
+                        ImGui::IsPopupOpen("UpdateModal") ||
+                        ImGui::IsPopupOpen("FilePicker") ||
+                        show_update_modal_ ||
+                        show_file_picker_ ||
+                        ime_active_ ||
                         progress_.active.load() ||
                         progress_.finished.load() ||
-                        show_reboot_modal_;
+                        show_reboot_modal_ ||
+                        show_batch_warn_modal_;
 }

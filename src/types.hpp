@@ -43,7 +43,8 @@ enum class FilterMode : int {
     PS1 = 2,
     HOMEBREW = 3,
     INSTALLED = 4,
-    MISSING = 5
+    MISSING = 5,
+    ORPHANS = 6
 };
 
 enum class PartitionFilter : int {
@@ -100,8 +101,20 @@ struct GameEntry {
     bool selected = false;
     bool favorite = false;
     bool has_bubble = false;
+    bool is_orphan = false;
     std::string bubble_title_id;
     BubbleConfig bubble_cfg;
+};
+
+struct AppUpdateInfo {
+    bool checked = false;
+    bool check_ok = false;
+    bool update_available = false;
+    std::string latest_version;
+    std::string release_name;
+    std::string changelog;
+    std::string vpk_url;
+    std::string error_msg;
 };
 
 enum class AdrenalineFamily : uint8_t {

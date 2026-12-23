@@ -270,13 +270,19 @@ bool LibraryScanner::saveCache(const std::vector<GameEntry> &games) {
     sceIoMkdir("ux0:data", 0777);
     sceIoMkdir("ux0:data/Bubblix", 0777);
 
+    uint32_t real_count = 0;
+    for (const auto &g : games) {
+        if (!g.is_orphan) real_count++;
+    }
+
     std::vector<uint8_t> buf;
-    buf.reserve(games.size() * 128 + 16);
+    buf.reserve(real_count * 128 + 16);
     writeU32(buf, kCacheMagic);
     writeU32(buf, kCacheVersion);
-    writeU32(buf, static_cast<uint32_t>(games.size()));
+    writeU32(buf, real_count);
 
     for (const auto &g : games) {
+        if (g.is_orphan) continue;
         writeStr(buf, g.path);
         writeStr(buf, g.partition);
         writeStr(buf, g.title);
@@ -294,7 +300,25 @@ bool LibraryScanner::saveCache(const std::vector<GameEntry> &games) {
 }
 
 void LibraryScanner::linkExistingBubbles(std::vector<GameEntry> &games) {
-    std::unordered_map<std::string, BubbleConfig> by_path;
+    games.erase(std::remove_if(games.begin(), games.end(), [](const GameEntry &g) {
+        return g.is_orphan;
+    }), games.end());
+
+    std::vector<BubbleConfig> all_bubbles;
+    std::unordered_map<std::string, size_t> tid_idx;
+    std::unordered_map<std::string, std::vector<size_t>> by_path;
+
+    auto addBubble = [&](const BubbleConfig &cfg) {
+        std::string ltid = toLowerPath(cfg.title_id);
+        if (tid_idx.find(ltid) != tid_idx.end()) return;
+        size_t idx = all_bubbles.size();
+        tid_idx[ltid] = idx;
+        all_bubbles.push_back(cfg);
+        if (!cfg.game_path.empty()) {
+            by_path[toLowerPath(cfg.game_path)].push_back(idx);
+        }
+    };
+
     SceUID dfd = sceIoDopen("ux0:data/Bubblix/bubbles");
     if (dfd >= 0) {
         SceIoDirent ent;
@@ -307,7 +331,7 @@ void LibraryScanner::linkExistingBubbles(std::vector<GameEntry> &games) {
                     std::string app_dir = std::string("ux0:app/") + cfg.title_id;
                     SceIoStat st;
                     if (sceIoGetstat(app_dir.c_str(), &st) >= 0) {
-                        by_path[toLowerPath(cfg.game_path)] = cfg;
+                        addBubble(cfg);
                     }
                 }
             }
@@ -325,7 +349,8 @@ void LibraryScanner::linkExistingBubbles(std::vector<GameEntry> &games) {
                 std::string tid(ent.d_name);
                 if (strcasecmp(tid.c_str(), "PSPEMUCFW") != 0 &&
                     strcasecmp(tid.c_str(), "BBLX00000") != 0 &&
-                    strcasecmp(tid.c_str(), "RETROLNCR") != 0) {
+                    strcasecmp(tid.c_str(), "RETROLNCR") != 0 &&
+                    tid_idx.find(toLowerPath(tid)) == tid_idx.end()) {
                     std::string boot_p = "ux0:app/" + tid + "/data/boot.bin";
                     SceUID bfd = sceIoOpen(boot_p.c_str(), SCE_O_RDONLY, 0);
                     if (bfd >= 0) {
@@ -335,58 +360,60 @@ void LibraryScanner::linkExistingBubbles(std::vector<GameEntry> &games) {
                         sceIoClose(bfd);
                         if (rd >= 0x120 && readBootU32(bbuf) == 0x00424241U) {
                             size_t path_off = (rd >= 0x140) ? 0x40U : 0x20U;
-                            size_t path_max = (rd >= 0x140) ? 256U : 256U;
+                            size_t path_max = 256U;
                             size_t plen = 0;
                             while (plen < path_max && path_off + plen < static_cast<size_t>(rd) && bbuf[path_off + plen] != 0) {
                                 plen++;
                             }
                             if (plen > 0) {
                                 std::string gpath(reinterpret_cast<const char *>(bbuf + path_off), plen);
-                                std::string key = toLowerPath(gpath);
-                                if (by_path.find(key) == by_path.end()) {
-                                    BubbleConfig cfg;
-                                    cfg.title_id = tid;
-                                    cfg.game_path = gpath;
-                                    uint32_t drv = readBootU32(bbuf + 0x04);
-                                    cfg.umd_driver = (drv == 0U) ? 3 : ((drv == 2U) ? 2 : 1);
-                                    uint32_t exec = readBootU32(bbuf + 0x08);
-                                    cfg.boot_mode = (exec <= 2U) ? static_cast<int>(exec) : 0;
-                                    uint32_t lstate = readBootU32(bbuf + 0x10);
-                                    if (lstate >= 1U && lstate <= 10U) {
-                                        cfg.auto_savestate = true;
-                                        cfg.savestate_slot = static_cast<int>(lstate - 1U);
+                                BubbleConfig cfg;
+                                cfg.title_id = tid;
+                                cfg.game_path = gpath;
+                                if (endsWithCi(gpath, ".cso")) cfg.game_type = GameType::PSP_CSO;
+                                else if (endsWithCi(gpath, ".dax")) cfg.game_type = GameType::PSP_DAX;
+                                else if (endsWithCi(gpath, ".zso")) cfg.game_type = GameType::PSP_ZSO;
+                                else if (endsWithCi(gpath, ".pbp")) cfg.game_type = GameType::PSP_HOMEBREW;
+                                else cfg.game_type = GameType::PSP_ISO;
+                                uint32_t drv = readBootU32(bbuf + 0x04);
+                                cfg.umd_driver = (drv == 0U) ? 3 : ((drv == 2U) ? 2 : 1);
+                                uint32_t exec = readBootU32(bbuf + 0x08);
+                                cfg.boot_mode = (exec <= 2U) ? static_cast<int>(exec) : 0;
+                                uint32_t lstate = readBootU32(bbuf + 0x10);
+                                if (lstate >= 1U && lstate <= 10U) {
+                                    cfg.auto_savestate = true;
+                                    cfg.savestate_slot = static_cast<int>(lstate - 1U);
+                                }
+                                uint32_t psb = readBootU32(bbuf + 0x14);
+                                cfg.psbutton_mode = (psb <= 2U) ? static_cast<int>(psb) : 0;
+                                cfg.suspend_threads = (readBootU32(bbuf + 0x18) == 0U);
+                                if (rd >= 0x140) {
+                                    uint32_t cpu = readBootU32(bbuf + 0x1C);
+                                    cfg.cpu_speed = (cpu <= 14U) ? static_cast<int>(cpu) : 0;
+                                    uint32_t plug = readBootU32(bbuf + 0x20);
+                                    if (plug == 2U) {
+                                        cfg.plugins_game = false;
+                                        cfg.plugins_pops = false;
                                     }
-                                    uint32_t psb = readBootU32(bbuf + 0x14);
-                                    cfg.psbutton_mode = (psb <= 2U) ? static_cast<int>(psb) : 0;
-                                    cfg.suspend_threads = (readBootU32(bbuf + 0x18) == 0U);
-                                    if (rd >= 0x140) {
-                                        uint32_t cpu = readBootU32(bbuf + 0x1C);
-                                        cfg.cpu_speed = (cpu <= 14U) ? static_cast<int>(cpu) : 0;
-                                        uint32_t plug = readBootU32(bbuf + 0x20);
-                                        if (plug == 2U) {
-                                            cfg.plugins_game = false;
-                                            cfg.plugins_pops = false;
-                                        }
-                                        cfg.nonpdrm_plugin = (readBootU32(bbuf + 0x24) == 1U);
-                                        cfg.high_memory = (readBootU32(bbuf + 0x28) == 1U);
-                                    }
-                                    std::string sfo_p = "ux0:app/" + tid + "/sce_sys/param.sfo";
-                                    SceUID sfd = sceIoOpen(sfo_p.c_str(), SCE_O_RDONLY, 0);
-                                    if (sfd >= 0) {
-                                        SceOff ssz = sceIoLseek(sfd, 0, SCE_SEEK_END);
-                                        sceIoLseek(sfd, 0, SCE_SEEK_SET);
-                                        if (ssz > 0 && ssz < 65536) {
-                                            std::vector<uint8_t> sbuf(static_cast<size_t>(ssz));
-                                            if (sceIoRead(sfd, sbuf.data(), static_cast<SceSize>(ssz)) == static_cast<int>(ssz)) {
-                                                if (!ParamSfoWriter::readStringFromBuffer(sbuf.data(), sbuf.size(), "TITLE", cfg.title)) {
-                                                    ParamSfoWriter::readStringFromBuffer(sbuf.data(), sbuf.size(), "STITLE", cfg.title);
-                                                }
+                                    cfg.nonpdrm_plugin = (readBootU32(bbuf + 0x24) == 1U);
+                                    cfg.high_memory = (readBootU32(bbuf + 0x28) == 1U);
+                                }
+                                std::string sfo_p = "ux0:app/" + tid + "/sce_sys/param.sfo";
+                                SceUID sfd = sceIoOpen(sfo_p.c_str(), SCE_O_RDONLY, 0);
+                                if (sfd >= 0) {
+                                    SceOff ssz = sceIoLseek(sfd, 0, SCE_SEEK_END);
+                                    sceIoLseek(sfd, 0, SCE_SEEK_SET);
+                                    if (ssz > 0 && ssz < 65536) {
+                                        std::vector<uint8_t> sbuf(static_cast<size_t>(ssz));
+                                        if (sceIoRead(sfd, sbuf.data(), static_cast<SceSize>(ssz)) == static_cast<int>(ssz)) {
+                                            if (!ParamSfoWriter::readStringFromBuffer(sbuf.data(), sbuf.size(), "TITLE", cfg.title)) {
+                                                ParamSfoWriter::readStringFromBuffer(sbuf.data(), sbuf.size(), "STITLE", cfg.title);
                                             }
                                         }
-                                        sceIoClose(sfd);
                                     }
-                                    by_path[key] = std::move(cfg);
+                                    sceIoClose(sfd);
                                 }
+                                addBubble(cfg);
                             }
                         }
                     }
@@ -397,12 +424,23 @@ void LibraryScanner::linkExistingBubbles(std::vector<GameEntry> &games) {
         sceIoDclose(app_dfd);
     }
 
+    std::vector<bool> matched(all_bubbles.size(), false);
+    int max_uid = 0;
     for (auto &g : games) {
+        if (g.uid > max_uid) max_uid = g.uid;
         auto it = by_path.find(toLowerPath(g.path));
-        if (it != by_path.end()) {
+        if (it != by_path.end() && !it->second.empty()) {
+            size_t chosen = it->second[0];
+            for (size_t cand : it->second) {
+                if (!matched[cand]) {
+                    chosen = cand;
+                    break;
+                }
+            }
+            matched[chosen] = true;
             g.has_bubble = true;
-            g.bubble_title_id = it->second.title_id;
-            g.bubble_cfg = it->second;
+            g.bubble_title_id = all_bubbles[chosen].title_id;
+            g.bubble_cfg = all_bubbles[chosen];
             if (g.bubble_cfg.title.empty()) g.bubble_cfg.title = g.title;
             if (g.bubble_cfg.game_id.empty()) g.bubble_cfg.game_id = g.game_id;
             g.bubble_cfg.game_type = g.type;
@@ -415,6 +453,30 @@ void LibraryScanner::linkExistingBubbles(std::vector<GameEntry> &games) {
             g.bubble_cfg.game_path = g.path;
             g.bubble_cfg.game_type = g.type;
         }
+    }
+
+    for (size_t i = 0; i < all_bubbles.size(); i++) {
+        if (matched[i]) continue;
+        const auto &b = all_bubbles[i];
+        SceIoStat st;
+        bool missing = b.game_path.empty() || (sceIoGetstat(b.game_path.c_str(), &st) < 0);
+        GameEntry og;
+        og.uid = ++max_uid;
+        og.path = b.game_path;
+        size_t col = b.game_path.find(':');
+        og.partition = (col != std::string::npos) ? b.game_path.substr(0, col + 1) : "ux0:";
+        og.title = !b.title.empty() ? b.title : b.title_id;
+        og.game_id = !b.game_id.empty() ? b.game_id : b.title_id;
+        og.type = b.game_type;
+        og.size = missing ? 0 : static_cast<uint64_t>(st.st_size);
+        og.mtime = missing ? 0 : dateTimeToInt64(st.st_mtime);
+        og.has_bubble = true;
+        og.is_orphan = missing;
+        og.bubble_title_id = b.title_id;
+        og.bubble_cfg = b;
+        if (og.bubble_cfg.title.empty()) og.bubble_cfg.title = og.title;
+        if (og.bubble_cfg.game_id.empty()) og.bubble_cfg.game_id = og.game_id;
+        games.push_back(std::move(og));
     }
 }
 
@@ -540,8 +602,8 @@ void LibraryScanner::runScan() {
         scanned[i].uid = static_cast<int>(i + 1);
     }
 
-    linkExistingBubbles(scanned);
     saveCache(scanned);
+    linkExistingBubbles(scanned);
 
     sceKernelLockMutex(mutex_, 1, nullptr);
     pending_games_ = std::move(scanned);

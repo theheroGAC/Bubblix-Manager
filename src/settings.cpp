@@ -62,13 +62,15 @@ void AppSettings::load(AppSettingsData &out) {
             if (!v.empty()) out.cover_url = v;
         } else if (k == "FILTER_MODE") {
             int fv = std::atoi(v.c_str());
-            if (fv >= 0 && fv <= 5) out.filter_mode = fv;
+            if (fv >= 0 && fv <= 6) out.filter_mode = fv;
         } else if (k == "PART_FILTER") {
             int pv = std::atoi(v.c_str());
             if (pv >= 0 && pv <= 4) out.part_filter = pv;
         } else if (k == "SORT_MODE") {
             int sv = std::atoi(v.c_str());
             if (sv >= 0 && sv <= 5) out.sort_mode = sv;
+        } else if (k == "CHECK_UPDATES") {
+            out.auto_check_updates = (std::atoi(v.c_str()) != 0);
         }
     }
 }
@@ -82,6 +84,7 @@ void AppSettings::save(const AppSettingsData &data) {
     content += "FILTER_MODE=" + std::to_string(data.filter_mode) + "\n";
     content += "PART_FILTER=" + std::to_string(data.part_filter) + "\n";
     content += "SORT_MODE=" + std::to_string(data.sort_mode) + "\n";
+    content += "CHECK_UPDATES=" + std::string(data.auto_check_updates ? "1" : "0") + "\n";
     ImageUtils::writeFileBytes(kSettingsPath, content.data(), content.size());
 }
 

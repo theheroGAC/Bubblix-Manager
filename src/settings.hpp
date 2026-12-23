@@ -13,6 +13,7 @@ struct AppSettingsData {
     int filter_mode = 0;
     int part_filter = 0;
     int sort_mode = 0;
+    bool auto_check_updates = true;
 };
 
 struct PartitionSpaceInfo {

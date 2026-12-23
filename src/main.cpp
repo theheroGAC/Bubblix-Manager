@@ -3,9 +3,12 @@
 #include <cstdint>
 #include <cstring>
 #include <imgui_vita.h>
+#include <psp2/apputil.h>
+#include <psp2/common_dialog.h>
 #include <psp2/ctrl.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/power.h>
+#include <psp2/sysmodule.h>
 #include <psp2/touch.h>
 #include <vector>
 #include <vitaGL.h>
@@ -148,6 +151,15 @@ int main(int argc, char *argv[]) {
 
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
 
+    sceSysmoduleLoadModule(SCE_SYSMODULE_IME);
+
+    SceAppUtilInitParam app_init{};
+    SceAppUtilBootParam app_boot{};
+    sceAppUtilInit(&app_init, &app_boot);
+    SceCommonDialogConfigParam cd_param;
+    sceCommonDialogConfigParamInit(&cd_param);
+    sceCommonDialogSetConfigParam(&cd_param);
+
     vglSetDisplayCallback(NULL);
     vglUseVramForUSSE(GL_TRUE);
     vglSetParamBufferSize(0x1000000);
@@ -221,12 +233,13 @@ int main(int argc, char *argv[]) {
 
         ImGui::Render();
         renderImGuiDrawData(ImGui::GetDrawData());
-        vglSwapBuffers(GL_FALSE);
+        vglSwapBuffers(ui.isImeActive() ? GL_TRUE : GL_FALSE);
     }
 
     ui.shutdown();
     ImGui_ImplVitaGL_Shutdown();
     ImGui::DestroyContext();
+    sceAppUtilShutdown();
     sceKernelExitProcess(0);
     return 0;
 }

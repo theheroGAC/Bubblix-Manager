@@ -13,7 +13,7 @@ include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "Bubblix Manager")
 set(VITA_TITLEID "BBLX00000")
-set(VITA_VERSION "01.00")
+set(VITA_VERSION "01.01")
 set(VITA_MKSFOEX_FLAGS "-s AUTHOR=theheroGAC -s PUBTOOLINFO=author=theheroGAC")
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O3 -Wall -Wextra -std=gnu11")
@@ -89,6 +89,7 @@ target_link_libraries(BubblixManager
   SceDisplay_stub
   SceGxm_stub
   SceHttp_stub
+  SceIme_stub
   SceIofilemgr_stub
   SceKernelDmacMgr_stub
   SceKernelModulemgr_stub

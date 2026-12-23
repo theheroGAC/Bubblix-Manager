@@ -21,8 +21,13 @@ public:
                          const SceTouchPanelInfo *touch_info,
                          float dt);
     void render();
+    bool isImeActive() const { return ime_active_; }
 
 private:
+    struct PickerEntry {
+        std::string name;
+        bool is_dir = false;
+    };
     enum class PsIcon {
         CROSS = 0,
         CIRCLE,
@@ -46,11 +51,13 @@ private:
     void drawBottomCommandBar();
     void drawProgressModal();
     void drawRebootModal();
+    void drawBatchWarnModal();
     void drawPsIcon(ImDrawList *dl, ImVec2 center, float radius, PsIcon icon);
     void drawTruncatedText(const char *text, float max_width, ImU32 color);
     std::string truncateToWidth(const char *text, float max_width);
     void triggerCreateSelectedBatch();
     void triggerCreateMissingBatch();
+    void executeBatchWarn();
 
     LibraryScanner scanner_;
     BubbleManager bubble_mgr_;
@@ -93,12 +100,18 @@ private:
     bool wait_ok_release_ = false;
     bool any_known_window_focused_ = false;
     bool show_reboot_modal_ = false;
+    bool show_batch_warn_modal_ = false;
+    int batch_warn_mode_ = 0;
+    int batch_warn_count_ = 0;
     int left_focus_zone_ = 1;
     bool focus_left_filters_pending_ = false;
     bool left_filter_bottom_focused_ = false;
     bool left_filter_any_focused_ = false;
     bool left_filter_row2_right_focused_ = false;
     float rstick_scroll_delta_ = 0.0f;
+    float list_scroll_ = 0.0f;
+    float list_scroll_target_ = 0.0f;
+    bool list_follow_sel_ = true;
     bool drag_list_active_ = false;
     bool drag_list_moved_ = false;
     float drag_list_start_y_ = 0.0f;
@@ -112,4 +125,33 @@ private:
     void applyFavoritesToGames();
     void triggerDownloadMissingHdBatch();
     void toggleSelectedFavorite();
+
+    void openIme(int target);
+    void pollIme();
+    bool imeButton(const char *id, const char *text, const char *hint, float width, int target);
+    void openFilePicker(int mode);
+    void loadPickerDir(const std::string &dir);
+    void applyPickedFile(const std::string &full_path);
+    void drawFilePicker();
+    void drawUpdateModal();
+    void startUpdateCheck(bool silent);
+
+    bool ime_active_ = false;
+    int ime_target_ = 0;
+    uint16_t ime_buf_[1032] = {};
+    uint16_t ime_title_[130] = {};
+    uint16_t ime_init_[1032] = {};
+
+    bool show_file_picker_ = false;
+    bool picker_open_pending_ = false;
+    int picker_mode_ = 0;
+    std::string picker_dir_;
+    std::vector<PickerEntry> picker_entries_;
+
+    bool show_update_modal_ = false;
+    bool auto_check_updates_ = true;
+    bool update_manual_pending_ = false;
+    bool update_auto_shown_ = false;
+    AppUpdateInfo update_info_;
+    int preview_mode_ = 0;
 };

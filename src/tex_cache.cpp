@@ -51,7 +51,14 @@ void TextureCache::stop() {
     pending_keys_.clear();
 }
 
-GLuint TextureCache::getOrRequest(const std::string &key, const std::string &game_path, GameType type, const std::string &game_id, bool is_bg, int bg_color, const std::string &custom_path) {
+GLuint TextureCache::getOrRequest(const std::string &key,
+                                  const std::string &game_path,
+                                  GameType type,
+                                  const std::string &game_id,
+                                  int asset_kind,
+                                  int bg_color,
+                                  const std::string &custom_path,
+                                  const std::string &custom_bg_path) {
     auto it = lru_map_.find(key);
     if (it != lru_map_.end()) {
         GLuint tid = it->second->tex_id;
@@ -63,7 +70,7 @@ GLuint TextureCache::getOrRequest(const std::string &key, const std::string &gam
     bool already = (pending_keys_.find(key) != pending_keys_.end());
     if (!already && req_queue_.size() < 64) {
         pending_keys_[key] = true;
-        req_queue_.push_back({key, game_path, type, game_id, is_bg, bg_color, custom_path});
+        req_queue_.push_back({key, game_path, type, game_id, asset_kind, bg_color, custom_path, custom_bg_path});
         sceKernelSignalSema(sema_, 1);
     }
     sceKernelUnlockMutex(mutex_, 1);
@@ -163,47 +170,104 @@ void TextureCache::runWorker() {
 
         if (!has_req) continue;
 
+        auto resolveCustom = [](const std::string &p) -> std::string {
+            if (p.find(':') != std::string::npos) return p;
+            return std::string("ux0:data/Bubblix/custom/") + p;
+        };
+
         RgbaImage img;
         std::vector<uint8_t> bytes;
-        std::string hd_path = std::string("ux0:data/Bubblix/hd_cache/") + req.game_id + (req.is_bg ? "/bg.png" : "/icon0.png");
+        std::string hd_ico = std::string("ux0:data/Bubblix/hd_cache/") + req.game_id + "/icon0.png";
+        std::string hd_bg = std::string("ux0:data/Bubblix/hd_cache/") + req.game_id + "/bg.png";
+        std::string hd_st = std::string("ux0:data/Bubblix/hd_cache/") + req.game_id + "/startup.png";
 
         bool loaded = false;
-        if (!req.custom_path.empty()) {
-            std::string cpath = std::string("ux0:data/Bubblix/custom/") + req.custom_path;
-            if (ImageUtils::readFileBytes(cpath, bytes)) {
-                loaded = ImageUtils::decodeImageFromMemory(bytes.data(), bytes.size(), img);
-            }
+        int tw = 128;
+        int th = 128;
+        if (req.asset_kind == 1) {
+            tw = 420;
+            th = 250;
+        } else if (req.asset_kind == 2) {
+            tw = 280;
+            th = 158;
         }
-        if (!loaded && req.is_bg && req.bg_color >= 1 && req.bg_color <= ImageUtils::getBgColorCount()) {
-            std::string art_seed = !req.game_id.empty() ? req.game_id : req.game_path;
-            img = ImageUtils::generateColorfulArt(art_seed, req.type, 420, 250, false, req.bg_color);
-            loaded = !img.pixels.empty();
-        }
-        if (!loaded && !req.game_id.empty() && ImageUtils::readFileBytes(hd_path, bytes)) {
-            loaded = ImageUtils::decodeImageFromMemory(bytes.data(), bytes.size(), img);
-        }
-        if (!loaded && !req.game_path.empty()) {
-            if (req.is_bg) {
-                if (GameParser::extractAsset(req.game_path, req.type, AssetKind::PIC1, bytes)) {
+
+        if (req.asset_kind == 2) {
+            if (req.custom_path == "@BG") {
+                if (!req.custom_bg_path.empty() && ImageUtils::readFileBytes(resolveCustom(req.custom_bg_path), bytes)) {
                     loaded = ImageUtils::decodeImageFromMemory(bytes.data(), bytes.size(), img);
+                }
+                if (!loaded && req.bg_color >= 1 && req.bg_color <= ImageUtils::getBgColorCount()) {
+                    std::string art_seed = !req.game_id.empty() ? req.game_id : req.game_path;
+                    img = ImageUtils::generateColorfulArt(art_seed, req.type, 280, 158, false, req.bg_color);
+                    loaded = !img.pixels.empty();
+                }
+                if (!loaded && !req.game_id.empty() && ImageUtils::readFileBytes(hd_bg, bytes)) {
+                    loaded = ImageUtils::decodeImageFromMemory(bytes.data(), bytes.size(), img);
+                }
+                if (!loaded && !req.game_path.empty() && GameParser::extractAsset(req.game_path, req.type, AssetKind::PIC1, bytes)) {
+                    loaded = ImageUtils::decodeImageFromMemory(bytes.data(), bytes.size(), img);
+                }
+                if (!loaded) {
+                    std::string art_seed = !req.game_id.empty() ? req.game_id : req.game_path;
+                    img = ImageUtils::generateColorfulArt(art_seed, req.type, 280, 158, false, 0);
+                    loaded = !img.pixels.empty();
                 }
             } else {
-                if (GameParser::extractAsset(req.game_path, req.type, AssetKind::ICON0, bytes)) {
+                if (!req.custom_path.empty() && ImageUtils::readFileBytes(resolveCustom(req.custom_path), bytes)) {
                     loaded = ImageUtils::decodeImageFromMemory(bytes.data(), bytes.size(), img);
                 }
+                if (!loaded && req.bg_color == 0 && req.custom_bg_path.empty() && !req.game_id.empty() &&
+                    ImageUtils::readFileBytes(hd_st, bytes)) {
+                    loaded = ImageUtils::decodeImageFromMemory(bytes.data(), bytes.size(), img);
+                }
+                if (!loaded) {
+                    std::vector<uint8_t> ico_raw;
+                    bool has_ico = (!req.game_id.empty() && ImageUtils::readFileBytes(hd_ico, ico_raw));
+                    if (!has_ico && !req.game_path.empty()) {
+                        has_ico = GameParser::extractAsset(req.game_path, req.type, AssetKind::ICON0, ico_raw);
+                    }
+                    std::string art_seed = !req.game_id.empty() ? req.game_id : req.game_path;
+                    img = ImageUtils::composeStartupCard(
+                        art_seed, req.type,
+                        has_ico ? ico_raw.data() : nullptr,
+                        has_ico ? ico_raw.size() : 0,
+                        280, 158, req.custom_bg_path.empty() ? req.bg_color : 0);
+                    loaded = !img.pixels.empty();
+                }
             }
-        }
-        if (!loaded) {
-            std::string art_seed = !req.game_id.empty() ? req.game_id : req.game_path;
-            int tw = req.is_bg ? 420 : 128;
-            int th = req.is_bg ? 250 : 128;
-            img = ImageUtils::generateColorfulArt(art_seed, req.type, tw, th, !req.is_bg);
-            loaded = !img.pixels.empty();
+        } else {
+            if (!req.custom_path.empty() && ImageUtils::readFileBytes(resolveCustom(req.custom_path), bytes)) {
+                loaded = ImageUtils::decodeImageFromMemory(bytes.data(), bytes.size(), img);
+            }
+            if (!loaded && req.asset_kind == 1 && req.bg_color >= 1 && req.bg_color <= ImageUtils::getBgColorCount()) {
+                std::string art_seed = !req.game_id.empty() ? req.game_id : req.game_path;
+                img = ImageUtils::generateColorfulArt(art_seed, req.type, 420, 250, false, req.bg_color);
+                loaded = !img.pixels.empty();
+            }
+            const std::string &hd_p = (req.asset_kind == 1) ? hd_bg : hd_ico;
+            if (!loaded && !req.game_id.empty() && ImageUtils::readFileBytes(hd_p, bytes)) {
+                loaded = ImageUtils::decodeImageFromMemory(bytes.data(), bytes.size(), img);
+            }
+            if (!loaded && !req.game_path.empty()) {
+                if (req.asset_kind == 1) {
+                    if (GameParser::extractAsset(req.game_path, req.type, AssetKind::PIC1, bytes)) {
+                        loaded = ImageUtils::decodeImageFromMemory(bytes.data(), bytes.size(), img);
+                    }
+                } else {
+                    if (GameParser::extractAsset(req.game_path, req.type, AssetKind::ICON0, bytes)) {
+                        loaded = ImageUtils::decodeImageFromMemory(bytes.data(), bytes.size(), img);
+                    }
+                }
+            }
+            if (!loaded) {
+                std::string art_seed = !req.game_id.empty() ? req.game_id : req.game_path;
+                img = ImageUtils::generateColorfulArt(art_seed, req.type, tw, th, req.asset_kind == 0);
+                loaded = !img.pixels.empty();
+            }
         }
 
         if (loaded) {
-            int tw = req.is_bg ? 420 : 128;
-            int th = req.is_bg ? 250 : 128;
             if (img.width != tw || img.height != th) {
                 img = ImageUtils::resizeRgba(img, tw, th, true);
             }

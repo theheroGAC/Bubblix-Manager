@@ -807,10 +807,15 @@ bool BubbleManager::prepareAssetsDirectory(const GameEntry &game, const BubbleCo
 
     std::string art_seed = !game.game_id.empty() ? game.game_id : (!cfg.title.empty() ? cfg.title : game.path);
 
+    auto resolveCustomPath = [](const std::string &p) -> std::string {
+        if (p.find(':') != std::string::npos) return p;
+        return std::string("ux0:data/Bubblix/custom/") + p;
+    };
+
     std::vector<uint8_t> icon_bytes;
     bool has_icon_bytes = false;
     if (!cfg.custom_icon_path.empty() &&
-        ImageUtils::readFileBytes(std::string("ux0:data/Bubblix/custom/") + cfg.custom_icon_path, icon_bytes) &&
+        ImageUtils::readFileBytes(resolveCustomPath(cfg.custom_icon_path), icon_bytes) &&
         ImageUtils::convertAndSaveLiveAreaAsset(icon_bytes.data(), icon_bytes.size(), sce_sys_dir + "/icon0.png", 128, 128, true)) {
         has_icon_bytes = true;
     } else if (ImageUtils::readFileBytes(hd_dir + "/icon0.png", icon_bytes) &&
@@ -832,7 +837,7 @@ bool BubbleManager::prepareAssetsDirectory(const GameEntry &game, const BubbleCo
     bool has_pic1 = false;
     bool has_custom_bg = false;
     if (!cfg.custom_bg_path.empty() &&
-        ImageUtils::readFileBytes(std::string("ux0:data/Bubblix/custom/") + cfg.custom_bg_path, bg_bytes) &&
+        ImageUtils::readFileBytes(resolveCustomPath(cfg.custom_bg_path), bg_bytes) &&
         ImageUtils::convertAndSaveLiveAreaAsset(bg_bytes.data(), bg_bytes.size(), livearea_dir + "/bg.png", 840, 500, true)) {
         has_pic1 = true;
         has_custom_bg = true;
@@ -867,7 +872,7 @@ bool BubbleManager::prepareAssetsDirectory(const GameEntry &game, const BubbleCo
             }
         }
     } else if (!cfg.custom_startup_path.empty() &&
-               ImageUtils::readFileBytes(std::string("ux0:data/Bubblix/custom/") + cfg.custom_startup_path, startup_bytes) &&
+               ImageUtils::readFileBytes(resolveCustomPath(cfg.custom_startup_path), startup_bytes) &&
                ImageUtils::convertAndSaveLiveAreaAsset(startup_bytes.data(), startup_bytes.size(), livearea_dir + "/startup.png", 280, 158, true)) {
         startup_done = true;
         if (cfg.custom_startdat) {

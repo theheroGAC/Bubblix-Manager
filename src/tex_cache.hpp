@@ -16,7 +16,14 @@ public:
     void start();
     void stop();
 
-    GLuint getOrRequest(const std::string &key, const std::string &game_path, GameType type, const std::string &game_id, bool is_bg, int bg_color = 0, const std::string &custom_path = "");
+    GLuint getOrRequest(const std::string &key,
+                        const std::string &game_path,
+                        GameType type,
+                        const std::string &game_id,
+                        int asset_kind,
+                        int bg_color = 0,
+                        const std::string &custom_path = "",
+                        const std::string &custom_bg_path = "");
     void invalidate(const std::string &key);
     void processUploads();
 
@@ -26,9 +33,10 @@ private:
         std::string game_path;
         GameType type;
         std::string game_id;
-        bool is_bg;
+        int asset_kind = 0;
         int bg_color = 0;
         std::string custom_path;
+        std::string custom_bg_path;
     };
 
     struct DecodedReady {
