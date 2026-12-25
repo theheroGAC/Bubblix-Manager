@@ -519,7 +519,8 @@ bool BubbleManager::writeBubbleDataDirectory(const GameEntry &game, const Bubble
 
     std::string dst_cfg = data_dir + "/config.bin";
     if (!fileExists(dst_cfg)) {
-        if (!copyFile("ux0:app/PSPEMUCFW/adrenaline.bin", dst_cfg)) {
+        if (!copyFile("ux0:data/PSPEMUCFW/adrenaline.bin", dst_cfg) &&
+            !copyFile("ux0:app/PSPEMUCFW/adrenaline.bin", dst_cfg)) {
             copyFile("app0:assets/adrenaline.bin", dst_cfg);
         }
     }

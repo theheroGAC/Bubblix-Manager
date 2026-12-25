@@ -507,7 +507,7 @@ void LibraryScanner::startAsyncScan(bool full_rescan, OperationProgress *progres
         sceKernelStartThread(thread_, sizeof(self), &self);
     } else if (progress_) {
         progress_->active = false;
-        progress_->finished = true;
+        progress_->finished = progress_->show_modal.load();
         progress_->success = false;
     }
 }
@@ -612,7 +612,7 @@ void LibraryScanner::runScan() {
         progress_->current = total;
         progress_->fraction = 1.0f;
         progress_->active = false;
-        progress_->finished = true;
+        progress_->finished = progress_->show_modal.load();
         progress_->success = true;
         progress_->status_msg = I18n::tr(StrKey::OP_DONE);
     }

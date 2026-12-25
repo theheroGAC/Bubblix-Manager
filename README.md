@@ -1,6 +1,6 @@
 # Bubblix Manager
 
-**Bubblix Manager** (`BBLX00000`, v01.01) by **theheroGAC** is a native C/C++17 LiveArea bubble manager for PlayStation Vita built with **VitaSDK**, **Dear ImGui**, and **vitaGL**. It scans, creates, customizes, backs up, and manages standalone LiveArea bubbles for PSP, PS1/PSX, and PSP Homebrew titles with full support for both **Adrenaline v7.0** (TheOfficialFloW) and **Adrenaline v8.0.2+** (isage fork).
+**Bubblix Manager** (`BBLX00000`, v01.02) by **theheroGAC** is a native C/C++17 LiveArea bubble manager for PlayStation Vita built with **VitaSDK**, **Dear ImGui**, and **vitaGL**. It scans, creates, customizes, backs up, and manages standalone LiveArea bubbles for PSP, PS1/PSX, and PSP Homebrew titles with support for **Adrenaline v7.0** (TheOfficialFloW) and **isage Adrenaline v8.x**. The embedded ABM v8 module pack is based on Adrenaline v8.0.2. The embedded ABM v8.1 module pack is based on isage Adrenaline v8.1.0 with AdrBubbleBooter and is installed automatically on Adrenaline v8.1.0.
 
 ---
 
@@ -20,7 +20,7 @@
 - **On-demand asset extraction**: extracts `ICON0.PNG` and `PIC1.PNG` with automatic 8-bit indexed PNG conversion (`128x128` icon, `840x500` background, `280x158` startup, `480x272` boot logo) and procedural LiveArea artwork fallback when internal assets are missing.
 
 ### Adrenaline Compatibility & Native ABM Engine
-- **Universal Adrenaline support**: compatible with official **Adrenaline v7.0** and **isage Adrenaline v8.0.2+**.
+- **Universal Adrenaline support**: compatible with official **Adrenaline v7.0** and **isage Adrenaline v8.x**. **Adrenaline v8.1.0** modules are detected by CRC32 and never overwritten with the v8.0.2 ABM pack; bubble configs are read from `ux0:data/PSPEMUCFW/adrenaline.bin` first, then `ux0:app/PSPEMUCFW/adrenaline.bin`.
 - **Automatic taiHEN & module check**: verifies `ux0:app/PSPEMUCFW`, manages `*KERNEL` entry in `ur0:tai/config.txt` (or `ux0:tai/config.txt`) with `config.txt.bak` backup, and includes embedded ABM v7 / v8 module installation and backup restoration directly from the Tools tab.
 - **Direct promotion via `ScePromoterUtil`**: assigns unique sequential Title IDs (`BBLX00001` – `BBLX99999`), builds native `param.sfo` (`\0PSF` v1.1), `template.xml`, and `data/boot.bin` (`0x140` byte BootInfo format) without external tools.
 - **Auto-import existing bubbles**: detects previously created ABM bubbles (`ux0:app/*/data/boot.bin` + `sce_sys/param.sfo`) and links them automatically to matching library entries.

@@ -9,7 +9,7 @@
   <frame id="frame1">
     <liveitem>
       <text valign="bottom" align="left" text-align="left" text-valign="bottom" line-space="3" ellipsis="on">
-        <str color="#ffffff" size="22" bold="on" shadow="on">Bubblix Manager v1.01 by theheroGAC</str>
+        <str color="#ffffff" size="22" bold="on" shadow="on">Bubblix Manager v1.02 by theheroGAC</str>
       </text>
     </liveitem>
   </frame>

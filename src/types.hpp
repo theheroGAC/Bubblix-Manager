@@ -137,6 +137,8 @@ struct TaihenStatus {
     bool booter_installed = false;
     bool abm_modules_ok = false;
     bool has_backup = false;
+    bool isage_v81_stock = false;
+    bool isage_v81 = false;
     bool config_updated = false;
     AdrenalineFamily adr_family = AdrenalineFamily::UNKNOWN;
     std::string config_path;

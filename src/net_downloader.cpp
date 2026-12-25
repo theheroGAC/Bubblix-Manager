@@ -437,7 +437,7 @@ bool NetDownloader::downloadToMemory(const std::string &url, std::vector<uint8_t
     }
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "BubblixManager/1.01");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "BubblixManager/1.02");
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
     curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
@@ -478,7 +478,7 @@ bool NetDownloader::downloadToFile(const std::string &url, const std::string &ds
     }
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "BubblixManager/1.01");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "BubblixManager/1.02");
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
     curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);

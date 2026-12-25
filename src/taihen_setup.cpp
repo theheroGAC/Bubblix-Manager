@@ -109,13 +109,96 @@ bool isAbmV8Installed(const std::string &sce_mod_dir) {
     return true;
 }
 
+bool isAbmV81Installed(const std::string &sce_mod_dir) {
+    struct ModCrc { const char *name; uint32_t crc; };
+    static const ModCrc v81[5] = {
+        {"adrbubblebooter.suprx", 0x02C3104EU},
+        {"adrenaline_kernel.skprx", 0xC8DAA6B7U},
+        {"adrenaline_user.suprx", 0xBA868A8BU},
+        {"adrenaline_vsh.suprx", 0x00E238ABU},
+        {"bootconv.suprx", 0x84BF1418U}
+    };
+    for (int i = 0; i < 5; i++) {
+        uint32_t crc = 0;
+        size_t sz = 0;
+        if (!fileCrc32(sce_mod_dir + "/" + v81[i].name, crc, sz) || crc != v81[i].crc) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool isStockV81(const std::string &sce_mod_dir) {
+    struct ModCrc { const char *name; uint32_t crc; };
+    static const ModCrc v81[3] = {
+        {"adrenaline_kernel.skprx", 0xA075DC96U},
+        {"adrenaline_user.suprx", 0x440F05DFU},
+        {"adrenaline_vsh.suprx", 0x0C0F9DD8U}
+    };
+    for (int i = 0; i < 3; i++) {
+        uint32_t crc = 0;
+        size_t sz = 0;
+        if (!fileCrc32(sce_mod_dir + "/" + v81[i].name, crc, sz) || crc != v81[i].crc) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool dirHasCrc(const std::string &dir, const char *name, const uint32_t *list, size_t cnt) {
+    uint32_t crc = 0;
+    size_t sz = 0;
+    return fileCrc32(dir + "/" + name, crc, sz) && inList(crc, list, cnt);
+}
+
+bool hasV81Module(const std::string &dir) {
+    static const uint32_t v81_k[] = {0xC8DAA6B7U};
+    static const uint32_t v81_u[] = {0x0DF659C7U, 0xBA868A8BU};
+    static const uint32_t v81_v[] = {0x00E238ABU};
+    return dirHasCrc(dir, "adrenaline_kernel.skprx", v81_k, 1) ||
+           dirHasCrc(dir, "adrenaline_user.suprx", v81_u, 2) ||
+           dirHasCrc(dir, "adrenaline_vsh.suprx", v81_v, 1);
+}
+
+bool hasStock81Module(const std::string &dir) {
+    static const uint32_t s81_k[] = {0xA075DC96U};
+    static const uint32_t s81_u[] = {0x440F05DFU};
+    static const uint32_t s81_v[] = {0x0C0F9DD8U};
+    return dirHasCrc(dir, "adrenaline_kernel.skprx", s81_k, 1) ||
+           dirHasCrc(dir, "adrenaline_user.suprx", s81_u, 1) ||
+           dirHasCrc(dir, "adrenaline_vsh.suprx", s81_v, 1);
+}
+
+bool isAdr81Layout(const std::string &sce_mod_dir, const std::string &backup_dir) {
+    if (isStockV81(sce_mod_dir) || isAbmV81Installed(sce_mod_dir)) {
+        return true;
+    }
+    if (hasV81Module(sce_mod_dir) || hasStock81Module(sce_mod_dir)) {
+        return true;
+    }
+    if (isStockV81(backup_dir) || isAbmV81Installed(backup_dir) ||
+        hasV81Module(backup_dir) || hasStock81Module(backup_dir)) {
+        return true;
+    }
+    if (fileExists("ux0:data/PSPEMUCFW/adrenaline.bin")) {
+        return true;
+    }
+    std::vector<uint8_t> ubytes;
+    if (ImageUtils::readFileBytes(sce_mod_dir + "/adrenaline_user.suprx", ubytes)) {
+        if (bytesContainAscii(ubytes, "ux0:data/PSPEMUCFW/adrenaline.bin")) {
+            return true;
+        }
+    }
+    return false;
+}
+
 AdrenalineFamily detectInstalledFamily(const std::string &sce_mod_dir) {
     static const uint32_t v7_k[] = {0x20F7C5CDU, 0xC9F84053U, 0x21BD6D72U};
     static const uint32_t v7_u[] = {0x5487A9C3U, 0xF5116106U, 0x9E1B321AU, 0x2C6FB429U};
     static const uint32_t v7_v[] = {0xFA85CD74U, 0x485293A1U};
-    static const uint32_t v8_k[] = {0x3B998F83U, 0x373BD9D6U};
-    static const uint32_t v8_u[] = {0xEDDF100EU, 0xCB75A035U, 0x6C4B9257U};
-    static const uint32_t v8_v[] = {0xCAE14C01U, 0x2A23114DU};
+    static const uint32_t v8_k[] = {0x3B998F83U, 0xA075DC96U, 0x373BD9D6U, 0xC8DAA6B7U};
+    static const uint32_t v8_u[] = {0xEDDF100EU, 0x440F05DFU, 0xCB75A035U, 0x6C4B9257U, 0x0DF659C7U, 0xBA868A8BU};
+    static const uint32_t v8_v[] = {0xCAE14C01U, 0x0C0F9DD8U, 0x2A23114DU, 0x00E238ABU};
 
     uint32_t kc = 0, uc = 0, vc = 0;
     size_t ks = 0, us = 0, vs = 0;
@@ -123,7 +206,7 @@ AdrenalineFamily detectInstalledFamily(const std::string &sce_mod_dir) {
     bool has_u = fileCrc32(sce_mod_dir + "/adrenaline_user.suprx", uc, us);
     bool has_v = fileCrc32(sce_mod_dir + "/adrenaline_vsh.suprx", vc, vs);
 
-    if ((has_k && inList(kc, v8_k, 2)) || (has_u && inList(uc, v8_u, 3)) || (has_v && inList(vc, v8_v, 2))) {
+    if ((has_k && inList(kc, v8_k, 4)) || (has_u && inList(uc, v8_u, 6)) || (has_v && inList(vc, v8_v, 4))) {
         return AdrenalineFamily::ISAGE_V8;
     }
     if ((has_k && inList(kc, v7_k, 3)) || (has_u && inList(uc, v7_u, 4)) || (has_v && inList(vc, v7_v, 2))) {
@@ -176,7 +259,24 @@ void backupDirectoryFiles(const std::string &src_dir, const std::string &dst_dir
     sceIoDclose(dfd);
 }
 
-bool installPackToAdrenaline(AdrenalineFamily fam, const std::string &sce_mod_dir, bool &out_changed) {
+bool copyDirectoryFilesIfDifferent(const std::string &src_dir, const std::string &dst_dir) {
+    sceIoMkdir(dst_dir.c_str(), 0777);
+    bool changed = false;
+    SceUID dfd = sceIoDopen(src_dir.c_str());
+    if (dfd < 0) return false;
+    SceIoDirent ent;
+    std::memset(&ent, 0, sizeof(ent));
+    while (sceIoDread(dfd, &ent) > 0) {
+        if (!SCE_S_ISDIR(ent.d_stat.st_mode)) {
+            installFileIfDifferent(src_dir + "/" + ent.d_name, dst_dir + "/" + ent.d_name, changed);
+        }
+        std::memset(&ent, 0, sizeof(ent));
+    }
+    sceIoDclose(dfd);
+    return changed;
+}
+
+bool installPackToAdrenaline(AdrenalineFamily fam, bool use_v81, const std::string &sce_mod_dir, bool &out_changed) {
     sceIoMkdir(sce_mod_dir.c_str(), 0777);
     if (fam == AdrenalineFamily::ISAGE_V8) {
         static const char *files_v8[5] = {
@@ -186,13 +286,14 @@ bool installPackToAdrenaline(AdrenalineFamily fam, const std::string &sce_mod_di
             "adrenaline_vsh.suprx",
             "bootconv.suprx"
         };
+        const std::string base = std::string("app0:assets/") + (use_v81 ? "abm_v81/" : "abm_v8/");
         for (int i = 0; i < 5; i++) {
-            if (!installFileIfDifferent(std::string("app0:assets/abm_v8/") + files_v8[i],
+            if (!installFileIfDifferent(base + files_v8[i],
                                         sce_mod_dir + "/" + files_v8[i], out_changed)) {
                 return false;
             }
         }
-        return isAbmV8Installed(sce_mod_dir);
+        return use_v81 ? isAbmV81Installed(sce_mod_dir) : isAbmV8Installed(sce_mod_dir);
     }
 
     static const char *files_v7[6] = {
@@ -363,51 +464,71 @@ TaihenStatus TaihenSetup::applyAction(AdrPatchAction action) {
 
         bool cur_v7 = isAbmV7Installed(sce_mod_dir);
         bool cur_v8 = isAbmV8Installed(sce_mod_dir);
+        bool cur_v81 = isAbmV81Installed(sce_mod_dir);
         st.adr_family = detectInstalledFamily(sce_mod_dir);
+        bool layout81 = isAdr81Layout(sce_mod_dir, backup_dir);
+        st.isage_v81_stock = isStockV81(sce_mod_dir);
+        st.isage_v81 = layout81;
 
         if (action == AdrPatchAction::RESTORE_BACKUP) {
             if (st.has_backup) {
-                backupDirectoryFiles(backup_dir, sce_mod_dir);
-                if (!fileExists((backup_dir + "/adrbubblebooter.suprx").c_str())) {
-                    sceIoRemove((sce_mod_dir + "/adrbubblebooter.suprx").c_str());
+                bool restored_changed = copyDirectoryFilesIfDifferent(backup_dir, sce_mod_dir);
+                if (!fileExists((backup_dir + "/adrbubblebooter.suprx").c_str()) &&
+                    fileExists((sce_mod_dir + "/adrbubblebooter.suprx").c_str())) {
+                    if (sceIoRemove((sce_mod_dir + "/adrbubblebooter.suprx").c_str()) >= 0) {
+                        restored_changed = true;
+                    }
                 }
-                if (!fileExists((backup_dir + "/bootconv.suprx").c_str())) {
-                    sceIoRemove((sce_mod_dir + "/bootconv.suprx").c_str());
+                if (!fileExists((backup_dir + "/bootconv.suprx").c_str()) &&
+                    fileExists((sce_mod_dir + "/bootconv.suprx").c_str())) {
+                    if (sceIoRemove((sce_mod_dir + "/bootconv.suprx").c_str()) >= 0) {
+                        restored_changed = true;
+                    }
                 }
-                st.kernel_added_now = true;
+                st.kernel_added_now = restored_changed;
             }
             cur_v7 = isAbmV7Installed(sce_mod_dir);
             cur_v8 = isAbmV8Installed(sce_mod_dir);
+            cur_v81 = isAbmV81Installed(sce_mod_dir);
             st.adr_family = detectInstalledFamily(sce_mod_dir);
+            layout81 = isAdr81Layout(sce_mod_dir, backup_dir);
+            st.isage_v81_stock = isStockV81(sce_mod_dir);
+            st.isage_v81 = layout81;
         } else {
             AdrenalineFamily target_fam = st.adr_family;
+            bool use_v81 = layout81;
             if (action == AdrPatchAction::INSTALL_V7) {
                 target_fam = AdrenalineFamily::THEFLOW_V7;
+                use_v81 = false;
             } else if (action == AdrPatchAction::INSTALL_V8) {
                 target_fam = AdrenalineFamily::ISAGE_V8;
             } else if (target_fam == AdrenalineFamily::UNKNOWN) {
-                target_fam = AdrenalineFamily::THEFLOW_V7;
+                target_fam = layout81 ? AdrenalineFamily::ISAGE_V8 : AdrenalineFamily::THEFLOW_V7;
             }
 
             bool already_matches = (target_fam == AdrenalineFamily::THEFLOW_V7 && cur_v7) ||
-                                   (target_fam == AdrenalineFamily::ISAGE_V8 && cur_v8);
+                                   (target_fam == AdrenalineFamily::ISAGE_V8 &&
+                                    (use_v81 ? cur_v81 : cur_v8));
 
             if (!already_matches) {
-                if (!st.has_backup && !cur_v7 && !cur_v8) {
+                if (!st.has_backup && !cur_v7 && !cur_v8 && !cur_v81) {
                     backupDirectoryFiles(sce_mod_dir, backup_dir);
                     st.has_backup = fileExists((backup_dir + "/adrenaline_user.suprx").c_str());
                 }
                 bool mod_changed = false;
-                installPackToAdrenaline(target_fam, sce_mod_dir, mod_changed);
+                installPackToAdrenaline(target_fam, use_v81, sce_mod_dir, mod_changed);
                 if (mod_changed) {
                     st.kernel_added_now = true;
                 }
                 cur_v7 = isAbmV7Installed(sce_mod_dir);
                 cur_v8 = isAbmV8Installed(sce_mod_dir);
+                cur_v81 = isAbmV81Installed(sce_mod_dir);
                 st.adr_family = detectInstalledFamily(sce_mod_dir);
+                st.isage_v81_stock = isStockV81(sce_mod_dir);
+                st.isage_v81 = layout81 || isAbmV81Installed(sce_mod_dir);
             }
         }
-        st.abm_modules_ok = cur_v7 || cur_v8;
+        st.abm_modules_ok = cur_v7 || cur_v8 || cur_v81;
     }
 
     st.booter_installed = st.abm_modules_ok;
@@ -443,7 +564,7 @@ TaihenStatus TaihenSetup::applyAction(AdrPatchAction action) {
     } else if (!st.kernel_plugin_ok) {
         st.detail = "No Kernel";
     } else if (st.adr_family == AdrenalineFamily::ISAGE_V8) {
-        st.detail = "ABM v8 OK";
+        st.detail = st.isage_v81 ? "ABM v8.1 OK" : "ABM v8 OK";
     } else {
         st.detail = "ABM v7 OK";
     }

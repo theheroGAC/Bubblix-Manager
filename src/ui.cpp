@@ -22,7 +22,11 @@ constexpr float kScreenH = 544.0f;
 std::unordered_set<std::string> s_fav_paths;
 std::vector<PartitionSpaceInfo> s_storage_spaces;
 
-const char *const kAppVersion = "01.01";
+bool opModalBlocking(const OperationProgress &p) {
+    return p.show_modal.load() && (p.active.load() || p.finished.load());
+}
+
+const char *const kAppVersion = "01.02";
 const char *const kUpdateApiUrl = "https://api.github.com/repos/theheroGAC/Bubblix-Manager/releases/latest";
 
 bool hasExtCi(const std::string &s, const char *ext) {
@@ -313,6 +317,7 @@ void BubblixUI::init() {
     taihen_ = TaihenSetup::checkAndInstall(true);
     if (taihen_.kernel_added_now) {
         show_reboot_modal_ = true;
+        wait_ok_release_ = true;
     }
     tex_cache_.start();
 
@@ -984,6 +989,7 @@ void BubblixUI::drawHeaderBar() {
     if (ImGui::Button(tai_btn.c_str(), ImVec2(232.0f, 25.0f))) {
         if (taihen_.kernel_added_now) {
             show_reboot_modal_ = true;
+            wait_ok_release_ = true;
         } else {
             right_tab_ = 1;
             active_panel_ = 2;
@@ -1017,7 +1023,7 @@ void BubblixUI::drawLeftLibraryPanel() {
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, is_panel_focused ? 2.0f : 1.0f);
     ImGui::BeginChild("LeftPanel", ImVec2(392.0f, 442.0f), true, ImGuiWindowFlags_NoScrollbar);
     if (ImGui::IsWindowFocused()) any_known_window_focused_ = true;
-    if (!show_reboot_modal_ && !show_batch_warn_modal_ && !progress_.active.load() && !progress_.finished.load() &&
+    if (!show_reboot_modal_ && !show_batch_warn_modal_ && !opModalBlocking(progress_) &&
         ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
         ImGui::IsMouseClicked(0)) {
         active_panel_ = 0;
@@ -1167,7 +1173,8 @@ void BubblixUI::drawLeftLibraryPanel() {
     const float content_h = static_cast<float>(total_items) * row_h;
     float max_scroll = content_h > view_h ? content_h - view_h : 0.0f;
     ImVec2 list_origin = ImGui::GetCursorScreenPos();
-    if (active_panel_ == 0 && !pointer_mode_ && rstick_scroll_delta_ != 0.0f) {
+    if (rstick_scroll_delta_ != 0.0f && !show_reboot_modal_ && !show_batch_warn_modal_ &&
+        !show_update_modal_ && !show_file_picker_ && !ime_active_ && !opModalBlocking(progress_)) {
         list_scroll_target_ += rstick_scroll_delta_;
         list_follow_sel_ = false;
     }
@@ -1175,7 +1182,7 @@ void BubblixUI::drawLeftLibraryPanel() {
     ImGuiIO &list_io = ImGui::GetIO();
     ImVec2 lp0 = ImGui::GetWindowPos();
     ImVec2 lp1(lp0.x + ImGui::GetWindowWidth(), lp0.y + ImGui::GetWindowHeight());
-    if (!pointer_mode_ && !show_reboot_modal_ && !show_batch_warn_modal_ && !progress_.active.load() && !progress_.finished.load()) {
+    if (!pointer_mode_ && !show_reboot_modal_ && !show_batch_warn_modal_ && !opModalBlocking(progress_)) {
         if (list_io.MouseDown[0]) {
             if (!drag_list_active_) {
                 if (ImGui::IsMouseHoveringRect(lp0, lp1, false)) {
@@ -1362,7 +1369,7 @@ void BubblixUI::drawCenterPreviewPanel() {
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, is_panel_focused ? 2.0f : 1.0f);
     ImGui::BeginChild("CenterPanel", ImVec2(254.0f, 442.0f), true, ImGuiWindowFlags_NoScrollbar);
     if (ImGui::IsWindowFocused()) any_known_window_focused_ = true;
-    if (!show_reboot_modal_ && !show_batch_warn_modal_ && !progress_.active.load() && !progress_.finished.load() &&
+    if (!show_reboot_modal_ && !show_batch_warn_modal_ && !opModalBlocking(progress_) &&
         ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
         ImGui::IsMouseClicked(0)) {
         active_panel_ = 1;
@@ -1565,7 +1572,7 @@ void BubblixUI::drawRightInspectorPanel() {
         if (ns > max_s) ns = max_s;
         ImGui::SetScrollY(ns);
     }
-    if (!show_reboot_modal_ && !show_batch_warn_modal_ && !progress_.active.load() && !progress_.finished.load() &&
+    if (!show_reboot_modal_ && !show_batch_warn_modal_ && !opModalBlocking(progress_) &&
         ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
         ImGui::IsMouseClicked(0)) {
         active_panel_ = 2;
@@ -1822,9 +1829,15 @@ void BubblixUI::drawRightInspectorPanel() {
         ImVec4 abm_col(1.0f, 0.45f, 0.40f, 1.0f);
         if (taihen_.abm_modules_ok) {
             abm_col = ImVec4(0.24f, 0.90f, 0.54f, 1.0f);
-            abm_txt = (taihen_.adr_family == AdrenalineFamily::ISAGE_V8)
-                          ? I18n::tr(StrKey::TAIHEN_ABM_OK_V8)
-                          : I18n::tr(StrKey::TAIHEN_ABM_OK_V7);
+            if (taihen_.adr_family == AdrenalineFamily::ISAGE_V8) {
+                abm_txt = taihen_.isage_v81 ? I18n::tr(StrKey::TAIHEN_ABM_OK_V81)
+                                            : I18n::tr(StrKey::TAIHEN_ABM_OK_V8);
+            } else {
+                abm_txt = I18n::tr(StrKey::TAIHEN_ABM_OK_V7);
+            }
+        } else if (taihen_.isage_v81) {
+            abm_col = ImVec4(1.0f, 0.72f, 0.25f, 1.0f);
+            abm_txt = I18n::tr(StrKey::TAIHEN_ABM_V81_PENDING);
         }
         ImGui::TextColored(abm_col, "%s", abm_txt);
 
@@ -1833,27 +1846,40 @@ void BubblixUI::drawRightInspectorPanel() {
         ImGui::PopTextWrapPos();
         drawTruncatedText(taihen_.config_path.c_str(), rw, IM_COL32(150, 175, 200, 255));
 
+        {
         std::string abm_auto = truncateToWidth(I18n::tr(StrKey::BTN_ABM_AUTO), rw - 12.0f) + "##AbmAutoBtn";
         if (ImGui::Button(abm_auto.c_str(), ImVec2(rw, 26.0f))) {
             taihen_ = TaihenSetup::applyAction(AdrPatchAction::CHECK_OR_AUTO);
-            if (taihen_.kernel_added_now) show_reboot_modal_ = true;
+            if (taihen_.kernel_added_now) {
+                show_reboot_modal_ = true;
+                wait_ok_release_ = true;
+            }
         }
         std::string abm_v7 = truncateToWidth(I18n::tr(StrKey::BTN_ABM_V7), 108.0f) + "##AbmV7Btn";
         if (ImGui::Button(abm_v7.c_str(), ImVec2(118.0f, 26.0f))) {
             taihen_ = TaihenSetup::applyAction(AdrPatchAction::INSTALL_V7);
-            if (taihen_.kernel_added_now) show_reboot_modal_ = true;
+            if (taihen_.kernel_added_now) {
+                show_reboot_modal_ = true;
+                wait_ok_release_ = true;
+            }
         }
         ImGui::SameLine(0.0f, 6.0f);
         std::string abm_v8 = truncateToWidth(I18n::tr(StrKey::BTN_ABM_V8), 108.0f) + "##AbmV8Btn";
         if (ImGui::Button(abm_v8.c_str(), ImVec2(118.0f, 26.0f))) {
             taihen_ = TaihenSetup::applyAction(AdrPatchAction::INSTALL_V8);
-            if (taihen_.kernel_added_now) show_reboot_modal_ = true;
+            if (taihen_.kernel_added_now) {
+                show_reboot_modal_ = true;
+                wait_ok_release_ = true;
+            }
         }
         if (taihen_.has_backup) {
             std::string abm_res = truncateToWidth(I18n::tr(StrKey::BTN_ABM_RESTORE), rw - 12.0f) + "##AbmResBtn";
             if (ImGui::Button(abm_res.c_str(), ImVec2(rw, 26.0f))) {
                 taihen_ = TaihenSetup::applyAction(AdrPatchAction::RESTORE_BACKUP);
-                if (taihen_.kernel_added_now) show_reboot_modal_ = true;
+                if (taihen_.kernel_added_now) {
+                show_reboot_modal_ = true;
+                wait_ok_release_ = true;
+            }
             }
         }
         if (taihen_.kernel_added_now) {
@@ -1864,6 +1890,7 @@ void BubblixUI::drawRightInspectorPanel() {
                 scePowerRequestColdReset();
             }
             ImGui::PopStyleColor(2);
+        }
         }
     } else {
         if (last_right_tab_ != 2) {
@@ -1894,7 +1921,7 @@ void BubblixUI::drawRightInspectorPanel() {
         }
         std::string upd_btn = truncateToWidth(I18n::tr(StrKey::BTN_CHECK_UPDATE), rw - 12.0f) + "##CheckUpdBtn";
         if (ImGui::Button(upd_btn.c_str(), ImVec2(rw, 26.0f))) {
-            if (!progress_.active.load() && !progress_.finished.load() && !downloader_.isCheckingUpdate()) {
+            if (!opModalBlocking(progress_) && !downloader_.isCheckingUpdate()) {
                 startUpdateCheck(false);
             }
         }
@@ -1938,10 +1965,10 @@ void BubblixUI::drawRightInspectorPanel() {
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + rw);
-        ImGui::TextColored(ImVec4(0.0f, 0.85f, 1.0f, 1.0f), "Bubblix Manager v01.01");
+        ImGui::TextColored(ImVec4(0.0f, 0.85f, 1.0f, 1.0f), "Bubblix Manager v01.02");
         ImGui::Text("Title ID: BBLX00000");
         ImGui::Text("Author: theheroGAC");
-        ImGui::TextWrapped("Adrenaline v7.0 & v8.0.2 (isage) ABM Engine");
+        ImGui::TextWrapped("Adrenaline v7.0 & v8.x (isage) Support");
         ImGui::PopTextWrapPos();
     }
     if (last_right_tab_ == 2 && right_tab_ != 2 && cover_url_dirty_) {
@@ -2044,7 +2071,7 @@ void BubblixUI::drawProgressModal() {
 }
 
 void BubblixUI::drawBatchWarnModal() {
-    bool blocked = progress_.active.load() || progress_.finished.load() || show_reboot_modal_ ||
+    bool blocked = opModalBlocking(progress_) || show_reboot_modal_ ||
                    ImGui::IsPopupOpen("BubblixModal") || ImGui::IsPopupOpen("RebootModal") ||
                    ImGui::IsPopupOpen("UpdateModal") || ImGui::IsPopupOpen("FilePicker") ||
                    show_update_modal_ || show_file_picker_;
@@ -2099,7 +2126,7 @@ void BubblixUI::drawBatchWarnModal() {
 }
 
 void BubblixUI::drawRebootModal() {
-    bool blocked_by_op = progress_.active.load() || progress_.finished.load() || ImGui::IsPopupOpen("BubblixModal");
+    bool blocked_by_op = opModalBlocking(progress_) || ImGui::IsPopupOpen("BubblixModal");
     bool want_open = show_reboot_modal_ && !blocked_by_op;
     if (want_open && !ImGui::IsPopupOpen("RebootModal")) {
         ImGui::OpenPopup("RebootModal");
@@ -2138,6 +2165,7 @@ void BubblixUI::drawRebootModal() {
         if (ImGui::Button(lat_btn.c_str(), ImVec2(224.0f, 34.0f))) {
             show_reboot_modal_ = false;
             focus_panel_pending_ = true;
+            wait_ok_release_ = true;
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -2363,7 +2391,7 @@ void BubblixUI::applyPickedFile(const std::string &full_path) {
 }
 
 void BubblixUI::drawFilePicker() {
-    bool blocked = progress_.active.load() || progress_.finished.load() || show_reboot_modal_ || show_batch_warn_modal_;
+    bool blocked = opModalBlocking(progress_) || show_reboot_modal_ || show_batch_warn_modal_;
     bool want_open = show_file_picker_ && !blocked;
     if (want_open && !ImGui::IsPopupOpen("FilePicker")) {
         ImGui::OpenPopup("FilePicker");
@@ -2433,7 +2461,7 @@ void BubblixUI::drawFilePicker() {
 }
 
 void BubblixUI::drawUpdateModal() {
-    bool blocked = progress_.active.load() || progress_.finished.load() || show_reboot_modal_ || show_file_picker_ ||
+    bool blocked = opModalBlocking(progress_) || show_reboot_modal_ || show_file_picker_ ||
                    show_batch_warn_modal_ ||
                    ImGui::IsPopupOpen("FilePicker") || ImGui::IsPopupOpen("BubblixModal") || ImGui::IsPopupOpen("RebootModal") ||
                    ImGui::IsPopupOpen("BatchWarnModal");
@@ -2457,7 +2485,7 @@ void BubblixUI::drawUpdateModal() {
         ImGui::Spacing();
 
         char vbuf[96];
-        std::snprintf(vbuf, sizeof(vbuf), "v%s  ->  %s", "1.01", update_info_.latest_version.c_str());
+        std::snprintf(vbuf, sizeof(vbuf), "v%s  ->  %s", "1.02", update_info_.latest_version.c_str());
         drawTruncatedText(vbuf, 460.0f, IM_COL32(0, 218, 255, 255));
         if (!update_info_.release_name.empty()) {
             drawTruncatedText(update_info_.release_name.c_str(), 460.0f, IM_COL32(220, 235, 250, 255));

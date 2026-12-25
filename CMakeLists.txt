@@ -13,7 +13,7 @@ include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "Bubblix Manager")
 set(VITA_TITLEID "BBLX00000")
-set(VITA_VERSION "01.01")
+set(VITA_VERSION "01.02")
 set(VITA_MKSFOEX_FLAGS "-s AUTHOR=theheroGAC -s PUBTOOLINFO=author=theheroGAC")
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O3 -Wall -Wextra -std=gnu11")
@@ -148,6 +148,11 @@ vita_create_vpk(BubblixManager.vpk ${VITA_TITLEID} eboot.bin
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/assets/abm_v8/adrenaline_user.suprx assets/abm_v8/adrenaline_user.suprx
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/assets/abm_v8/adrenaline_vsh.suprx assets/abm_v8/adrenaline_vsh.suprx
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/assets/abm_v8/bootconv.suprx assets/abm_v8/bootconv.suprx
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/assets/abm_v81/adrbubblebooter.suprx assets/abm_v81/adrbubblebooter.suprx
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/assets/abm_v81/adrenaline_kernel.skprx assets/abm_v81/adrenaline_kernel.skprx
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/assets/abm_v81/adrenaline_user.suprx assets/abm_v81/adrenaline_user.suprx
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/assets/abm_v81/adrenaline_vsh.suprx assets/abm_v81/adrenaline_vsh.suprx
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/assets/abm_v81/bootconv.suprx assets/abm_v81/bootconv.suprx
 )
 
 add_dependencies(BubblixManager.vpk-vpk bubblix_booter.suprx-self bubble_stub.bin-self eboot.bin-self)
