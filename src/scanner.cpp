@@ -135,7 +135,7 @@ void collectFilesRecursive(const std::string &dir, const std::string &partition,
                     out.push_back({full, partition, GameType::PSP_ZSO, static_cast<uint64_t>(ent.d_stat.st_size), dateTimeToInt64(ent.d_stat.st_mtime)});
                 }
             } else {
-                if (equalsCi(name, "EBOOT.PBP")) {
+                if (!equalsCi(name, "PBOOT.PBP") && endsWithCi(name, ".pbp")) {
                     out.push_back({full, partition, GameType::PSP_HOMEBREW, static_cast<uint64_t>(ent.d_stat.st_size), dateTimeToInt64(ent.d_stat.st_mtime)});
                 }
             }
@@ -177,6 +177,7 @@ bool parseBubbleCfgFile(const std::string &path, BubbleConfig &cfg) {
         else if (k == "GAME_ID") cfg.game_id = v;
         else if (k == "TITLE") cfg.title = v;
         else if (k == "PATH") cfg.game_path = v;
+        else if (k == "TYPE") cfg.game_type = static_cast<GameType>(std::atoi(v.c_str()));
         else if (k == "UMD_DRIVER") cfg.umd_driver = std::atoi(v.c_str());
         else if (k == "BOOT_MODE") cfg.boot_mode = std::atoi(v.c_str());
         else if (k == "PLUGINS_GAME") cfg.plugins_game = (std::atoi(v.c_str()) != 0);
@@ -191,6 +192,11 @@ bool parseBubbleCfgFile(const std::string &path, BubbleConfig &cfg) {
         else if (k == "CPU_SPEED") cfg.cpu_speed = std::atoi(v.c_str());
         else if (k == "HIGH_MEMORY") cfg.high_memory = (std::atoi(v.c_str()) != 0);
         else if (k == "NONPDRM_PLUGIN") cfg.nonpdrm_plugin = (std::atoi(v.c_str()) != 0);
+        else if (k == "ICON_FRAME") cfg.icon_frame = std::atoi(v.c_str());
+        else if (k == "GFX_FILTER") cfg.gfx_filter = std::atoi(v.c_str());
+        else if (k == "SMOOTH_GFX") cfg.smooth_gfx = std::atoi(v.c_str());
+        else if (k == "PS1_SCREEN") cfg.ps1_screen_mode = std::atoi(v.c_str());
+        else if (k == "SKIP_LOGO") cfg.skip_logo = std::atoi(v.c_str());
         else if (k == "CUSTOM_ICON") cfg.custom_icon_path = v;
         else if (k == "CUSTOM_BG") cfg.custom_bg_path = v;
         else if (k == "CUSTOM_STARTUP") cfg.custom_startup_path = v;
@@ -373,10 +379,17 @@ void LibraryScanner::linkExistingBubbles(std::vector<GameEntry> &games) {
                                 if (endsWithCi(gpath, ".cso")) cfg.game_type = GameType::PSP_CSO;
                                 else if (endsWithCi(gpath, ".dax")) cfg.game_type = GameType::PSP_DAX;
                                 else if (endsWithCi(gpath, ".zso")) cfg.game_type = GameType::PSP_ZSO;
-                                else if (endsWithCi(gpath, ".pbp")) cfg.game_type = GameType::PSP_HOMEBREW;
-                                else cfg.game_type = GameType::PSP_ISO;
+                                else if (endsWithCi(gpath, ".pbp")) {
+                                    std::string pt, pid;
+                                    GameType ptype = GameType::PSP_HOMEBREW;
+                                    GameParser::parseMetadata(gpath, GameType::PSP_HOMEBREW, pt, pid, ptype);
+                                    cfg.game_type = ptype;
+                                    if (cfg.game_id.empty()) cfg.game_id = pid;
+                                } else {
+                                    cfg.game_type = GameType::PSP_ISO;
+                                }
                                 uint32_t drv = readBootU32(bbuf + 0x04);
-                                cfg.umd_driver = (drv == 0U) ? 3 : ((drv == 2U) ? 2 : 1);
+                                cfg.umd_driver = (drv == 1U) ? 2 : ((drv == 2U) ? 3 : 1);
                                 uint32_t exec = readBootU32(bbuf + 0x08);
                                 cfg.boot_mode = (exec <= 2U) ? static_cast<int>(exec) : 0;
                                 uint32_t lstate = readBootU32(bbuf + 0x10);
@@ -580,13 +593,17 @@ void LibraryScanner::runScan() {
         auto it = cached_map.find(f.path);
         if (!full_rescan_ && it != cached_map.end() && it->second.size == f.size && it->second.mtime == f.mtime) {
             GameEntry g = it->second;
-            g.uid = i + 1;
+            g.uid = static_cast<int>(scanned.size() + 1);
             scanned.push_back(std::move(g));
             continue;
         }
 
+        if (f.hint_type == GameType::PSP_HOMEBREW && GameParser::isSkippablePbp(f.path)) {
+            continue;
+        }
+
         GameEntry g;
-        g.uid = i + 1;
+        g.uid = static_cast<int>(scanned.size() + 1);
         g.path = f.path;
         g.partition = f.partition;
         g.size = f.size;

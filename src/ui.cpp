@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <imgui_internal.h>
 #include <psp2/ime_dialog.h>
 #include <psp2/io/dirent.h>
 #include <psp2/io/stat.h>
@@ -26,7 +27,7 @@ bool opModalBlocking(const OperationProgress &p) {
     return p.show_modal.load() && (p.active.load() || p.finished.load());
 }
 
-const char *const kAppVersion = "01.02";
+const char *const kAppVersion = "01.03";
 const char *const kUpdateApiUrl = "https://api.github.com/repos/theheroGAC/Bubblix-Manager/releases/latest";
 
 bool hasExtCi(const std::string &s, const char *ext) {
@@ -374,18 +375,18 @@ void BubblixUI::toggleSelectedFavorite() {
 }
 
 void BubblixUI::triggerDownloadMissingHdBatch() {
-    std::vector<std::string> ids;
+    std::vector<CoverTarget> targets;
     std::unordered_set<std::string> seen;
     for (const auto &g : games_) {
         if (!g.game_id.empty() && !g.is_orphan && seen.insert(g.game_id).second) {
-            ids.push_back(g.game_id);
+            targets.push_back({g.game_id, g.type});
         }
     }
-    if (!ids.empty()) {
+    if (!targets.empty()) {
         active_dl_batch_ = true;
         active_dl_refresh_ = false;
         active_dl_game_id_.clear();
-        downloader_.startDownloadMissingBatch(ids, cover_url_buf_, &progress_);
+        downloader_.startDownloadMissingBatch(targets, cover_url_buf_, &progress_);
     }
 }
 
@@ -571,6 +572,7 @@ void BubblixUI::beginInputFrame(const SceCtrlData &pad,
 
     if (pad.buttons & (SCE_CTRL_UP | SCE_CTRL_DOWN | SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) {
         pointer_mode_ = false;
+        if (GImGui) GImGui->NavDisableHighlight = false;
     }
 
     rstick_scroll_delta_ = 0.0f;
@@ -627,6 +629,7 @@ void BubblixUI::beginInputFrame(const SceCtrlData &pad,
         if (pressed & (ok_mask | cancel_mask)) {
             progress_.finished = false;
             focus_panel_pending_ = true;
+            if (active_panel_ == 0 && !filtered_indices_.empty()) left_focus_zone_ = 1;
             wait_ok_release_ = true;
         }
         return;
@@ -636,6 +639,7 @@ void BubblixUI::beginInputFrame(const SceCtrlData &pad,
         if (pressed & SCE_CTRL_CIRCLE) {
             show_batch_warn_modal_ = false;
             focus_panel_pending_ = true;
+            if (active_panel_ == 0 && !filtered_indices_.empty()) left_focus_zone_ = 1;
             wait_ok_release_ = true;
             return;
         }
@@ -652,6 +656,7 @@ void BubblixUI::beginInputFrame(const SceCtrlData &pad,
             if (pressed & cancel_mask) {
                 show_reboot_modal_ = false;
                 focus_panel_pending_ = true;
+                if (active_panel_ == 0 && !filtered_indices_.empty()) left_focus_zone_ = 1;
                 wait_ok_release_ = true;
                 return;
             }
@@ -672,6 +677,7 @@ void BubblixUI::beginInputFrame(const SceCtrlData &pad,
                 show_update_modal_ = false;
                 show_file_picker_ = false;
                 focus_panel_pending_ = true;
+                if (active_panel_ == 0 && !filtered_indices_.empty()) left_focus_zone_ = 1;
                 wait_ok_release_ = true;
                 return;
             }
@@ -731,7 +737,7 @@ void BubblixUI::beginInputFrame(const SceCtrlData &pad,
             const auto &g = games_[filtered_indices_[selected_filtered_pos_]];
             active_dl_game_id_ = g.game_id;
             active_dl_refresh_ = true;
-            downloader_.startDownloadAssets(g.game_id, cover_url_buf_, &progress_);
+            downloader_.startDownloadAssets(g.game_id, g.type, cover_url_buf_, &progress_);
         }
     }
 
@@ -751,12 +757,20 @@ void BubblixUI::beginInputFrame(const SceCtrlData &pad,
         return;
     }
 
+    if (filtered_indices_.empty()) {
+        left_focus_zone_ = 0;
+    }
+
     if (!block_nav_switch_) {
         if (active_panel_ == 0 && left_focus_zone_ == 0) {
             if (pressed & cancel_mask) {
-                left_focus_zone_ = filtered_indices_.empty() ? 0 : 1;
-                focus_panel_pending_ = true;
-                wait_ok_release_ = true;
+                if (!filtered_indices_.empty()) {
+                    left_focus_zone_ = 1;
+                    focus_panel_pending_ = true;
+                    wait_ok_release_ = true;
+                    if (selected_filtered_pos_ < 0) selectGameByFilteredPos(0);
+                    scroll_to_selected_ = true;
+                }
                 return;
             }
             bool no_row3_right_btn = (selected_count_ == 0 && static_cast<int>(games_.size()) <= bubble_count_);
@@ -767,12 +781,17 @@ void BubblixUI::beginInputFrame(const SceCtrlData &pad,
                 ((pressed & SCE_CTRL_DOWN) || (move_down && left_filter_bottom_focused_)) &&
                 exit_down_ready) {
                 left_focus_zone_ = 1;
+                left_zone0_down_check_ = false;
                 focus_panel_pending_ = true;
                 if (selected_filtered_pos_ < 0) selectGameByFilteredPos(0);
                 scroll_to_selected_ = true;
                 return;
             }
             if (!focus_panel_pending_ && !focus_left_filters_pending_) {
+                if (!filtered_indices_.empty() && (pressed & SCE_CTRL_DOWN)) {
+                    left_prev_nav_id_ = GImGui ? GImGui->NavId : 0;
+                    left_zone0_down_check_ = true;
+                }
                 io.NavInputs[ImGuiNavInput_DpadUp] = (pad.buttons & SCE_CTRL_UP) ? 1.0f : 0.0f;
                 io.NavInputs[ImGuiNavInput_DpadDown] = (pad.buttons & SCE_CTRL_DOWN) ? 1.0f : 0.0f;
                 io.NavInputs[ImGuiNavInput_DpadLeft] = (pad.buttons & SCE_CTRL_LEFT) ? 1.0f : 0.0f;
@@ -821,12 +840,15 @@ void BubblixUI::beginInputFrame(const SceCtrlData &pad,
                 scroll_to_selected_ = true;
             } else if ((pressed & SCE_CTRL_UP) != 0) {
                 left_focus_zone_ = 0;
+                left_zone0_down_check_ = false;
                 focus_panel_pending_ = true;
                 focus_left_filters_pending_ = true;
             }
-        } else if (move_down && !filtered_indices_.empty() && selected_filtered_pos_ + 1 < static_cast<int>(filtered_indices_.size())) {
-            selectGameByFilteredPos(selected_filtered_pos_ + 1);
-            scroll_to_selected_ = true;
+        } else if (move_down && !filtered_indices_.empty()) {
+            if (selected_filtered_pos_ + 1 < static_cast<int>(filtered_indices_.size())) {
+                selectGameByFilteredPos(selected_filtered_pos_ + 1);
+                scroll_to_selected_ = true;
+            }
         }
         if ((pressed & ok_mask) && !filtered_indices_.empty()) {
             active_panel_ = 1;
@@ -1033,9 +1055,17 @@ void BubblixUI::drawLeftLibraryPanel() {
     left_filter_bottom_focused_ = false;
     left_filter_row2_right_focused_ = false;
 
+    auto drawZone0FocusHighlight = [&]() {
+        if (active_panel_ == 0 && left_focus_zone_ == 0 && ImGui::IsItemFocused()) {
+            ImDrawList *zdl = ImGui::GetWindowDrawList();
+            zdl->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), IM_COL32(0, 232, 255, 255), 6.0f, ImDrawCornerFlags_All, 2.0f);
+        }
+    };
+
     if (imeButton("Search", search_buf_, I18n::tr(StrKey::SEARCH_HINT), 264.0f, 1)) {
     }
     if (ImGui::IsItemFocused()) left_filter_any_focused_ = true;
+    drawZone0FocusHighlight();
     if (std::strcmp(search_buf_, prev_search_buf_) != 0) {
         std::snprintf(prev_search_buf_, sizeof(prev_search_buf_), "%s", search_buf_);
         rebuildFilteredIndices();
@@ -1047,6 +1077,7 @@ void BubblixUI::drawLeftLibraryPanel() {
         scanner_.startAsyncScan(true, &progress_);
     }
     if (ImGui::IsItemFocused()) left_filter_any_focused_ = true;
+    drawZone0FocusHighlight();
 
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 6.0f));
     ImGui::PushItemWidth(92.0f);
@@ -1060,6 +1091,7 @@ void BubblixUI::drawLeftLibraryPanel() {
         scroll_to_selected_ = true;
     }
     if (ImGui::IsItemFocused()) left_filter_any_focused_ = true;
+    drawZone0FocusHighlight();
     ImGui::PopItemWidth();
 
     ImGui::SameLine(0.0f, 6.0f);
@@ -1081,11 +1113,15 @@ void BubblixUI::drawLeftLibraryPanel() {
         left_focus_zone_ = filtered_indices_.empty() ? 0 : 1;
         scroll_to_selected_ = true;
     }
-    if (ImGui::IsItemFocused()) left_filter_any_focused_ = true;
     if (focus_left_filters_pending_) {
-        ImGui::SetItemDefaultFocus();
+        ImGuiWindow *win = ImGui::GetCurrentWindow();
+        ImGuiID tid = win->DC.LastItemId;
+        ImGui::SetFocusID(tid, win);
+        if (GImGui) GImGui->NavDisableHighlight = false;
         focus_left_filters_pending_ = false;
     }
+    if (ImGui::IsItemFocused()) left_filter_any_focused_ = true;
+    drawZone0FocusHighlight();
     ImGui::PopItemWidth();
 
     ImGui::SameLine(0.0f, 6.0f);
@@ -1110,6 +1146,7 @@ void BubblixUI::drawLeftLibraryPanel() {
         left_filter_any_focused_ = true;
         left_filter_row2_right_focused_ = true;
     }
+    drawZone0FocusHighlight();
     ImGui::PopItemWidth();
     ImGui::PopStyleVar();
 
@@ -1122,6 +1159,7 @@ void BubblixUI::drawLeftLibraryPanel() {
         left_filter_any_focused_ = true;
         left_filter_bottom_focused_ = true;
     }
+    drawZone0FocusHighlight();
     ImGui::SameLine();
     std::string sel_clr_lbl = truncateToWidth(I18n::tr(StrKey::SELECT_NONE), 76.0f) + "##SelClrBtn";
     if (ImGui::Button(sel_clr_lbl.c_str(), ImVec2(88.0f, 0.0f))) {
@@ -1132,6 +1170,7 @@ void BubblixUI::drawLeftLibraryPanel() {
         left_filter_any_focused_ = true;
         left_filter_bottom_focused_ = true;
     }
+    drawZone0FocusHighlight();
     ImGui::SameLine();
     if (selected_count_ > 0) {
         char batch_buf[48];
@@ -1146,6 +1185,7 @@ void BubblixUI::drawLeftLibraryPanel() {
             left_filter_any_focused_ = true;
             left_filter_bottom_focused_ = true;
         }
+        drawZone0FocusHighlight();
         ImGui::PopStyleColor(2);
     } else if (static_cast<int>(games_.size()) > bubble_count_) {
         std::string m_fit = truncateToWidth(I18n::tr(StrKey::BATCH_MISSING), 150.0f) + "##LeftBatchMiss";
@@ -1156,11 +1196,22 @@ void BubblixUI::drawLeftLibraryPanel() {
             left_filter_any_focused_ = true;
             left_filter_bottom_focused_ = true;
         }
+        drawZone0FocusHighlight();
     } else {
         char sel_cnt_buf[40];
         std::snprintf(sel_cnt_buf, sizeof(sel_cnt_buf), I18n::tr(StrKey::SELECTED_COUNT), selected_count_);
         ImGui::AlignTextToFramePadding();
         drawTruncatedText(sel_cnt_buf, 160.0f, IM_COL32(180, 210, 235, 255));
+    }
+
+    if (left_zone0_down_check_) {
+        left_zone0_down_check_ = false;
+        ImGuiID cur_nav = GImGui ? GImGui->NavId : 0;
+        if (!filtered_indices_.empty() && cur_nav == left_prev_nav_id_) {
+            left_focus_zone_ = 1;
+            if (selected_filtered_pos_ < 0) selectGameByFilteredPos(0);
+            scroll_to_selected_ = true;
+        }
     }
 
     ImGui::Separator();
@@ -1392,10 +1443,11 @@ void BubblixUI::drawCenterPreviewPanel() {
 
     const GameEntry &g = games_[filtered_indices_[selected_filtered_pos_]];
     std::string icon_key = "ico_" + g.path + "_" + g.game_id +
+                           "_f" + std::to_string(editor_cfg_.icon_frame) +
                            (editor_cfg_.custom_icon_path.empty() ? std::string() : ("_m" + editor_cfg_.custom_icon_path));
     std::string bg_key = "bg_" + g.path + "_" + g.game_id + "_c" + std::to_string(editor_cfg_.bg_color) +
                          (editor_cfg_.custom_bg_path.empty() ? std::string() : ("_m" + editor_cfg_.custom_bg_path));
-    GLuint icon_tex = tex_cache_.getOrRequest(icon_key, g.path, g.type, g.game_id, 0, 0, editor_cfg_.custom_icon_path);
+    GLuint icon_tex = tex_cache_.getOrRequest(icon_key, g.path, g.type, g.game_id, 0, editor_cfg_.bg_color, editor_cfg_.custom_icon_path, "", editor_cfg_.icon_frame);
     GLuint bg_tex = tex_cache_.getOrRequest(bg_key, g.path, g.type, g.game_id, 1, editor_cfg_.bg_color, editor_cfg_.custom_bg_path);
     GLuint start_tex = 0;
     if (preview_mode_ == 1) {
@@ -1526,7 +1578,7 @@ void BubblixUI::drawCenterPreviewPanel() {
             active_dl_batch_ = false;
             active_dl_game_id_ = g.game_id;
             active_dl_refresh_ = true;
-            downloader_.startDownloadAssets(g.game_id, cover_url_buf_, &progress_);
+            downloader_.startDownloadAssets(g.game_id, g.type, cover_url_buf_, &progress_);
         }
     }
 
@@ -1644,9 +1696,13 @@ void BubblixUI::drawRightInspectorPanel() {
             imeButton("BubbleTitle", editor_title_buf_, I18n::tr(StrKey::FIELD_TITLE), rw, 2);
 
             ImGui::TextDisabled("%s", I18n::tr(StrKey::FIELD_TEMPLATE_STYLE));
-            const char *tpls[] = {"a1 (Standard)", "a2 (Compact)", "a3 (Frame)", "a4 (Minimal)", "a5 (Grid)", "psmobile (Title)"};
+            const char *tpls[] = {
+                "a1 (Standard)", "a2 (Compact)", "a3 (Frame)", "a4 (Minimal)",
+                "a5 (Grid)", "psmobile (Title)", "pspemu (PSP)", "ps1emu (PS1)"
+            };
+            if (editor_cfg_.template_style < 0 || editor_cfg_.template_style > 7) editor_cfg_.template_style = 0;
             ImGui::PushItemWidth(rw);
-            ImGui::Combo("##TplStyle", &editor_cfg_.template_style, tpls, 6);
+            ImGui::Combo("##TplStyle", &editor_cfg_.template_style, tpls, 8);
             ImGui::PopItemWidth();
 
             ImGui::Spacing();
@@ -1789,6 +1845,64 @@ void BubblixUI::drawRightInspectorPanel() {
                     ImGui::PopStyleColor(2);
                 }
                 ImGui::PopStyleVar();
+
+                ImGui::TextDisabled("%s", I18n::tr(StrKey::FIELD_ICON_FRAME));
+                const char *frames[] = {"None", "Cyan Glow", "Gold Ring", "PSP Frame", "PS1 Classic"};
+                if (editor_cfg_.icon_frame < 0 || editor_cfg_.icon_frame > 4) editor_cfg_.icon_frame = 0;
+                ImGui::PushItemWidth(rw);
+                ImGui::Combo("##IconFrame", &editor_cfg_.icon_frame, frames, 5);
+                ImGui::PopItemWidth();
+
+                ImGui::TextDisabled("%s", I18n::tr(StrKey::FIELD_GFX_FILTER));
+                const char *gfx_opts[] = {"Adrenaline Default", "Original", "Bilinear", "Sharp Bilinear", "Advanced AA", "LCD3x", "Sharp Simple"};
+                int gfx_idx = editor_cfg_.gfx_filter + 1;
+                if (gfx_idx < 0 || gfx_idx > 6) gfx_idx = 0;
+                ImGui::PushItemWidth(rw);
+                if (ImGui::Combo("##GfxFilter", &gfx_idx, gfx_opts, 7)) {
+                    editor_cfg_.gfx_filter = gfx_idx - 1;
+                }
+                ImGui::PopItemWidth();
+
+                ImGui::TextDisabled("%s", I18n::tr(StrKey::FIELD_SMOOTH_GFX));
+                const char *smooth_opts[] = {"Adrenaline Default", "Off (Sharp)", "On (Smooth)"};
+                int sm_idx = editor_cfg_.smooth_gfx + 1;
+                if (sm_idx < 0 || sm_idx > 2) sm_idx = 0;
+                ImGui::PushItemWidth(rw);
+                if (ImGui::Combo("##SmoothGfx", &sm_idx, smooth_opts, 3)) {
+                    editor_cfg_.smooth_gfx = sm_idx - 1;
+                }
+                ImGui::PopItemWidth();
+
+                ImGui::TextDisabled("%s", I18n::tr(StrKey::FIELD_PS1_SCREEN));
+                const char *ps1_opts[] = {"Default (1.0x)", "Zoom (1.15x)", "4:3 Fill (1.28x)", "Wide 16:9"};
+                if (editor_cfg_.ps1_screen_mode < 0 || editor_cfg_.ps1_screen_mode > 3) editor_cfg_.ps1_screen_mode = 0;
+                ImGui::PushItemWidth(rw);
+                ImGui::Combo("##Ps1Screen", &editor_cfg_.ps1_screen_mode, ps1_opts, 4);
+                ImGui::PopItemWidth();
+
+                ImGui::TextDisabled("%s", I18n::tr(StrKey::FIELD_SKIP_LOGO));
+                const char *logo_opts[] = {"Adrenaline Default", "Show Logo", "Skip Logo"};
+                int lg_idx = editor_cfg_.skip_logo + 1;
+                if (lg_idx < 0 || lg_idx > 2) lg_idx = 0;
+                ImGui::PushItemWidth(rw);
+                if (ImGui::Combo("##SkipLogo", &lg_idx, logo_opts, 3)) {
+                    editor_cfg_.skip_logo = lg_idx - 1;
+                }
+                ImGui::PopItemWidth();
+
+                std::string rst_lbl = truncateToWidth(I18n::tr(StrKey::BTN_APPLY_CUSTOM_RESET), rw - 12.0f) + "##ResetBubbleOpts";
+                if (ImGui::Button(rst_lbl.c_str(), ImVec2(rw, 24.0f))) {
+                    editor_cfg_.template_style = 0;
+                    editor_cfg_.bg_color = 0;
+                    editor_cfg_.icon_frame = 0;
+                    editor_cfg_.gfx_filter = -1;
+                    editor_cfg_.smooth_gfx = -1;
+                    editor_cfg_.ps1_screen_mode = 0;
+                    editor_cfg_.skip_logo = -1;
+                    editor_cfg_.custom_icon_path.clear();
+                    editor_cfg_.custom_bg_path.clear();
+                    editor_cfg_.custom_startup_path.clear();
+                }
             }
         }
     } else if (right_tab_ == 1) {
@@ -1914,6 +2028,11 @@ void BubblixUI::drawRightInspectorPanel() {
         ImGui::Spacing();
         ImGui::TextDisabled("%s", I18n::tr(StrKey::SETTINGS_COVER_URL));
         imeButton("CoverRepo", cover_url_buf_, I18n::tr(StrKey::SETTINGS_COVER_URL), rw, 3);
+        std::string rf_lbl = truncateToWidth(I18n::tr(StrKey::BTN_PRESET_RETROFLOW), rw - 12.0f) + "##PresetRetroFlow";
+        if (ImGui::Button(rf_lbl.c_str(), ImVec2(rw, 24.0f))) {
+            std::snprintf(cover_url_buf_, sizeof(cover_url_buf_), "%s", "https://raw.githubusercontent.com/Andiweli/HexFlow-Covers/main/Covers");
+            saveAppSettings();
+        }
 
         ImGui::Spacing();
         if (ImGui::Checkbox(I18n::tr(StrKey::SETTINGS_AUTO_UPDATE), &auto_check_updates_)) {
@@ -1965,7 +2084,7 @@ void BubblixUI::drawRightInspectorPanel() {
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + rw);
-        ImGui::TextColored(ImVec4(0.0f, 0.85f, 1.0f, 1.0f), "Bubblix Manager v01.02");
+        ImGui::TextColored(ImVec4(0.0f, 0.85f, 1.0f, 1.0f), "Bubblix Manager v01.03");
         ImGui::Text("Title ID: BBLX00000");
         ImGui::Text("Author: theheroGAC");
         ImGui::TextWrapped("Adrenaline v7.0 & v8.x (isage) Support");
@@ -2284,6 +2403,9 @@ void BubblixUI::pollIme() {
     ime_target_ = 0;
     wait_ok_release_ = true;
     focus_panel_pending_ = true;
+    if (active_panel_ == 0 && !filtered_indices_.empty()) {
+        left_focus_zone_ = 1;
+    }
 }
 
 bool BubblixUI::imeButton(const char *id, const char *text, const char *hint, float width, int target) {
@@ -2297,6 +2419,10 @@ bool BubblixUI::imeButton(const char *id, const char *text, const char *hint, fl
     bool clicked = ImGui::Button(lbl.c_str(), ImVec2(width, 0.0f));
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
+    if (ImGui::IsItemFocused()) {
+        ImDrawList *idl = ImGui::GetWindowDrawList();
+        idl->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), IM_COL32(0, 224, 255, 220), 6.0f, ImDrawCornerFlags_All, 1.6f);
+    }
     if (clicked && !ime_active_) {
         openIme(target);
     }
@@ -2485,7 +2611,7 @@ void BubblixUI::drawUpdateModal() {
         ImGui::Spacing();
 
         char vbuf[96];
-        std::snprintf(vbuf, sizeof(vbuf), "v%s  ->  %s", "1.02", update_info_.latest_version.c_str());
+        std::snprintf(vbuf, sizeof(vbuf), "v%s  ->  %s", "1.03", update_info_.latest_version.c_str());
         drawTruncatedText(vbuf, 460.0f, IM_COL32(0, 218, 255, 255));
         if (!update_info_.release_name.empty()) {
             drawTruncatedText(update_info_.release_name.c_str(), 460.0f, IM_COL32(220, 235, 250, 255));
@@ -2575,13 +2701,13 @@ void BubblixUI::render() {
             if (active_dl_batch_) {
                 for (const auto &g : games_) {
                     tex_cache_.invalidate("ico_" + g.path + "_" + g.game_id);
-                    tex_cache_.invalidate("bg_" + g.path + "_" + g.game_id + "_c0");
+                    tex_cache_.invalidate("bg_" + g.path + "_" + g.game_id);
                 }
             } else if (active_dl_refresh_ && !active_dl_game_id_.empty()) {
                 for (const auto &g : games_) {
                     if (g.game_id == active_dl_game_id_) {
                         tex_cache_.invalidate("ico_" + g.path + "_" + g.game_id);
-                        tex_cache_.invalidate("bg_" + g.path + "_" + g.game_id + "_c0");
+                        tex_cache_.invalidate("bg_" + g.path + "_" + g.game_id);
                     }
                 }
             }

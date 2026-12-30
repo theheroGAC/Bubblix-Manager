@@ -7,6 +7,11 @@
 #include <string>
 #include <vector>
 
+struct CoverTarget {
+    std::string game_id;
+    GameType type = GameType::PSP_ISO;
+};
+
 class NetDownloader {
 public:
     NetDownloader();
@@ -15,8 +20,8 @@ public:
     void initNet();
     void termNet();
 
-    void startDownloadAssets(const std::string &game_id, const std::string &base_url, OperationProgress *progress);
-    void startDownloadMissingBatch(const std::vector<std::string> &game_ids, const std::string &base_url, OperationProgress *progress);
+    void startDownloadAssets(const std::string &game_id, GameType type, const std::string &base_url, OperationProgress *progress);
+    void startDownloadMissingBatch(const std::vector<CoverTarget> &targets, const std::string &base_url, OperationProgress *progress);
     void startDownloadUpdateVpk(const std::string &vpk_url, const std::string &dst_path, OperationProgress *progress);
     void startCheckUpdate(const std::string &current_ver, const std::string &api_url, bool silent, OperationProgress *progress);
     bool pollFinished(bool &out_success);
@@ -39,7 +44,7 @@ private:
     static size_t curlWriteFileCb(void *ptr, size_t size, size_t nmemb, void *userdata);
     void runDownload();
     void runUpdateCheck();
-    bool downloadToMemory(const std::string &url, std::vector<uint8_t> &out);
+    bool downloadToMemory(const std::string &url, std::vector<uint8_t> &out, long *out_http = nullptr, int *out_curl = nullptr);
     bool downloadToFile(const std::string &url, const std::string &dst_path);
 
     bool net_inited_ = false;
@@ -49,8 +54,9 @@ private:
     std::atomic<bool> busy_flag_{false};
     JobKind job_kind_ = JobKind::NONE;
     std::string game_id_;
+    GameType game_type_ = GameType::PSP_ISO;
     std::string base_url_;
-    std::vector<std::string> batch_ids_;
+    std::vector<CoverTarget> batch_targets_;
     std::string vpk_url_;
     std::string vpk_dst_path_;
     OperationProgress *progress_ = nullptr;

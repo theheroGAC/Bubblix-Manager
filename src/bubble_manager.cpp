@@ -317,8 +317,55 @@ const char *templateStyleName(int style) {
         case 3: return "a4";
         case 4: return "a5";
         case 5: return "psmobile";
+        case 6: return "pspemu";
+        case 7: return "ps1emu";
         default: return "a1";
     }
+}
+
+std::string normalizeBootPath(const std::string &path) {
+    size_t col = path.find(':');
+    if (col == std::string::npos) return path;
+    std::string out = path.substr(0, col + 1);
+    size_t rest = col + 1;
+    while (rest < path.size() && (path[rest] == '/' || path[rest] == '\\')) rest++;
+    out += path.substr(rest);
+    return out;
+}
+
+uint8_t resolveMsLocationCode(const std::string &path) {
+    if (strncasecmp(path.c_str(), "ur0:", 4) == 0) return 1;
+    if (strncasecmp(path.c_str(), "imc0:", 5) == 0) return 2;
+    if (strncasecmp(path.c_str(), "xmc0:", 5) == 0) return 3;
+    if (strncasecmp(path.c_str(), "uma0:", 5) == 0) return 4;
+    return 0;
+}
+
+bool isAdrenalineV8Active() {
+    SceIoStat st;
+    if (sceIoGetstat("ux0:data/PSPEMUCFW/adrenaline.bin", &st) >= 0) return true;
+    std::vector<uint8_t> ubytes;
+    if (ImageUtils::readFileBytes("ux0:app/PSPEMUCFW/sce_module/adrenaline_user.suprx", ubytes)) {
+        if (ubytes.size() >= 290000) return true;
+    }
+    return false;
+}
+
+bool isV8MagicBytes(const std::vector<uint8_t> &b) {
+    static const uint8_t kV8Magic[8] = {0x43, 0x39, 0x48, 0x31, 0x0B, 0x86, 0x51, 0x84};
+    return b.size() == 36U && std::memcmp(b.data(), kV8Magic, 8) == 0;
+}
+
+void buildDefaultV8Config(std::vector<uint8_t> &out) {
+    static const uint8_t kV8Magic[8] = {0x43, 0x39, 0x48, 0x31, 0x0B, 0x86, 0x51, 0x84};
+    out.assign(36U, 0);
+    std::memcpy(out.data(), kV8Magic, 8);
+    float s2 = 2.0f;
+    float s1 = 1.0f;
+    std::memcpy(out.data() + 0x10, &s2, 4);
+    std::memcpy(out.data() + 0x14, &s2, 4);
+    std::memcpy(out.data() + 0x18, &s1, 4);
+    std::memcpy(out.data() + 0x1C, &s1, 4);
 }
 
 std::string buildTemplateXml(int style, const std::string &title) {
@@ -460,9 +507,11 @@ bool BubbleManager::writeBootBinFile(const std::string &path, const BubbleConfig
         buf[off + 3] = static_cast<uint8_t>((v >> 24) & 0xFFU);
     };
 
-    uint32_t drv = 1U;
-    if (cfg.umd_driver == 2) drv = 2U;
-    else if (cfg.umd_driver == 3) drv = 0U;
+    uint32_t drv = 0U;
+    if (cfg.game_type != GameType::PS1_PBP) {
+        if (cfg.umd_driver == 2) drv = 1U;
+        else if (cfg.umd_driver == 3) drv = 2U;
+    }
 
     uint32_t exec_mode = static_cast<uint32_t>(cfg.boot_mode);
     if (exec_mode > 2U) exec_mode = 0U;
@@ -496,9 +545,10 @@ bool BubbleManager::writeBootBinFile(const std::string &path, const BubbleConfig
     writeU32(0x2C, 0x31444242U);
 
     if (!cfg.game_path.empty()) {
-        size_t n = cfg.game_path.size();
+        std::string norm = normalizeBootPath(cfg.game_path);
+        size_t n = norm.size();
         if (n > 255U) n = 255U;
-        std::memcpy(buf + 0x40, cfg.game_path.data(), n);
+        std::memcpy(buf + 0x40, norm.data(), n);
     }
 
     return ImageUtils::writeFileBytes(path, buf, sizeof(buf));
@@ -518,11 +568,81 @@ bool BubbleManager::writeBubbleDataDirectory(const GameEntry &game, const Bubble
     }
 
     std::string dst_cfg = data_dir + "/config.bin";
-    if (!fileExists(dst_cfg)) {
-        if (!copyFile("ux0:data/PSPEMUCFW/adrenaline.bin", dst_cfg) &&
-            !copyFile("ux0:app/PSPEMUCFW/adrenaline.bin", dst_cfg)) {
-            copyFile("app0:assets/adrenaline.bin", dst_cfg);
+    bool v8_mode = isAdrenalineV8Active();
+    std::vector<uint8_t> cfg_bytes;
+    bool have_existing = ImageUtils::readFileBytes(dst_cfg, cfg_bytes);
+    bool valid_existing = have_existing && (v8_mode ? isV8MagicBytes(cfg_bytes) : (cfg_bytes.size() >= 60));
+    if (!valid_existing) {
+        cfg_bytes.clear();
+        if (v8_mode) {
+            std::vector<uint8_t> tmp;
+            if (ImageUtils::readFileBytes("ux0:data/PSPEMUCFW/adrenaline.bin", tmp) && isV8MagicBytes(tmp)) {
+                cfg_bytes = std::move(tmp);
+            } else if (ImageUtils::readFileBytes("ux0:app/PSPEMUCFW/adrenaline.bin", tmp) && isV8MagicBytes(tmp)) {
+                cfg_bytes = std::move(tmp);
+            } else {
+                buildDefaultV8Config(cfg_bytes);
+            }
+        } else {
+            if (!ImageUtils::readFileBytes("ux0:app/PSPEMUCFW/adrenaline.bin", cfg_bytes) || cfg_bytes.size() < 60) {
+                if (!ImageUtils::readFileBytes("app0:assets/adrenaline.bin", cfg_bytes) || cfg_bytes.size() < 60) {
+                    cfg_bytes.assign(64, 0);
+                    std::memcpy(cfg_bytes.data(), "C9H13NO3", 8);
+                }
+            }
         }
+    }
+
+    uint8_t ms_loc = resolveMsLocationCode(cfg.game_path);
+    if (v8_mode && isV8MagicBytes(cfg_bytes)) {
+        cfg_bytes[0x0B] = ms_loc;
+        if (cfg.gfx_filter >= 0 && cfg.gfx_filter <= 5) {
+            cfg_bytes[0x08] = static_cast<uint8_t>(cfg.gfx_filter);
+        }
+        if (cfg.smooth_gfx >= 0 && cfg.smooth_gfx <= 1) {
+            cfg_bytes[0x09] = static_cast<uint8_t>(cfg.smooth_gfx == 0 ? 1 : 0);
+        }
+        if (cfg.skip_logo >= 0 && cfg.skip_logo <= 1) {
+            cfg_bytes[0x0D] = static_cast<uint8_t>(cfg.skip_logo);
+        }
+        if (cfg.ps1_screen_mode >= 1 && cfg.ps1_screen_mode <= 3) {
+            float sx = 1.0f;
+            float sy = 1.0f;
+            if (cfg.ps1_screen_mode == 1) { sx = 1.15f; sy = 1.15f; }
+            else if (cfg.ps1_screen_mode == 2) { sx = 1.28f; sy = 1.28f; }
+            else if (cfg.ps1_screen_mode == 3) { sx = 1.68f; sy = 1.28f; }
+            std::memcpy(cfg_bytes.data() + 0x18, &sx, 4);
+            std::memcpy(cfg_bytes.data() + 0x1C, &sy, 4);
+        }
+    } else if (cfg_bytes.size() >= 64) {
+        uint32_t loc32 = ms_loc;
+        std::memcpy(cfg_bytes.data() + 0x18, &loc32, 4);
+        if (cfg.gfx_filter >= 0 && cfg.gfx_filter <= 5) {
+            uint32_t gf = static_cast<uint32_t>(cfg.gfx_filter);
+            std::memcpy(cfg_bytes.data() + 0x08, &gf, 4);
+        }
+        if (cfg.smooth_gfx >= 0 && cfg.smooth_gfx <= 1) {
+            uint32_t ns = (cfg.smooth_gfx == 0) ? 1U : 0U;
+            std::memcpy(cfg_bytes.data() + 0x0C, &ns, 4);
+        }
+        if (cfg.skip_logo >= 0 && cfg.skip_logo <= 1) {
+            uint32_t sl = static_cast<uint32_t>(cfg.skip_logo);
+            std::memcpy(cfg_bytes.data() + 0x24, &sl, 4);
+        }
+        if (cfg.ps1_screen_mode >= 1 && cfg.ps1_screen_mode <= 3) {
+            float sx = 1.0f;
+            float sy = 1.0f;
+            if (cfg.ps1_screen_mode == 1) { sx = 1.15f; sy = 1.15f; }
+            else if (cfg.ps1_screen_mode == 2) { sx = 1.28f; sy = 1.28f; }
+            else if (cfg.ps1_screen_mode == 3) { sx = 1.68f; sy = 1.28f; }
+            std::memcpy(cfg_bytes.data() + 0x34, &sx, 4);
+            std::memcpy(cfg_bytes.data() + 0x38, &sy, 4);
+        }
+    }
+
+    bool custom_cfg_opts = (cfg.gfx_filter >= 0 || cfg.smooth_gfx >= 0 || cfg.skip_logo >= 0 || cfg.ps1_screen_mode > 0);
+    if (!valid_existing || custom_cfg_opts) {
+        ImageUtils::writeFileBytes(dst_cfg, cfg_bytes.data(), cfg_bytes.size());
     }
 
     std::string dst_boot_png = data_dir + "/boot.png";
@@ -568,6 +688,11 @@ bool BubbleManager::writeBubbleConfigFile(const BubbleConfig &cfg) {
     content += "CPU_SPEED=" + std::to_string(cfg.cpu_speed) + "\n";
     content += "HIGH_MEMORY=" + std::string(cfg.high_memory ? "1" : "0") + "\n";
     content += "NONPDRM_PLUGIN=" + std::string(cfg.nonpdrm_plugin ? "1" : "0") + "\n";
+    content += "ICON_FRAME=" + std::to_string(cfg.icon_frame) + "\n";
+    content += "GFX_FILTER=" + std::to_string(cfg.gfx_filter) + "\n";
+    content += "SMOOTH_GFX=" + std::to_string(cfg.smooth_gfx) + "\n";
+    content += "PS1_SCREEN=" + std::to_string(cfg.ps1_screen_mode) + "\n";
+    content += "SKIP_LOGO=" + std::to_string(cfg.skip_logo) + "\n";
     content += "CUSTOM_ICON=" + cfg.custom_icon_path + "\n";
     content += "CUSTOM_BG=" + cfg.custom_bg_path + "\n";
     content += "CUSTOM_STARTUP=" + cfg.custom_startup_path + "\n";
@@ -609,6 +734,11 @@ bool BubbleManager::readBubbleConfigFile(const std::string &path, BubbleConfig &
         else if (k == "CPU_SPEED") out_cfg.cpu_speed = std::atoi(v.c_str());
         else if (k == "HIGH_MEMORY") out_cfg.high_memory = (std::atoi(v.c_str()) != 0);
         else if (k == "NONPDRM_PLUGIN") out_cfg.nonpdrm_plugin = (std::atoi(v.c_str()) != 0);
+        else if (k == "ICON_FRAME") out_cfg.icon_frame = std::atoi(v.c_str());
+        else if (k == "GFX_FILTER") out_cfg.gfx_filter = std::atoi(v.c_str());
+        else if (k == "SMOOTH_GFX") out_cfg.smooth_gfx = std::atoi(v.c_str());
+        else if (k == "PS1_SCREEN") out_cfg.ps1_screen_mode = std::atoi(v.c_str());
+        else if (k == "SKIP_LOGO") out_cfg.skip_logo = std::atoi(v.c_str());
         else if (k == "CUSTOM_ICON") out_cfg.custom_icon_path = v;
         else if (k == "CUSTOM_BG") out_cfg.custom_bg_path = v;
         else if (k == "CUSTOM_STARTUP") out_cfg.custom_startup_path = v;
@@ -815,22 +945,27 @@ bool BubbleManager::prepareAssetsDirectory(const GameEntry &game, const BubbleCo
 
     std::vector<uint8_t> icon_bytes;
     bool has_icon_bytes = false;
+    RgbaImage icon_img;
     if (!cfg.custom_icon_path.empty() &&
         ImageUtils::readFileBytes(resolveCustomPath(cfg.custom_icon_path), icon_bytes) &&
-        ImageUtils::convertAndSaveLiveAreaAsset(icon_bytes.data(), icon_bytes.size(), sce_sys_dir + "/icon0.png", 128, 128, true)) {
+        ImageUtils::decodeImageFromMemory(icon_bytes.data(), icon_bytes.size(), icon_img)) {
         has_icon_bytes = true;
     } else if (ImageUtils::readFileBytes(hd_dir + "/icon0.png", icon_bytes) &&
-               ImageUtils::convertAndSaveLiveAreaAsset(icon_bytes.data(), icon_bytes.size(), sce_sys_dir + "/icon0.png", 128, 128, true)) {
+               ImageUtils::decodeImageFromMemory(icon_bytes.data(), icon_bytes.size(), icon_img)) {
         has_icon_bytes = true;
     } else if (GameParser::extractAsset(game.path, game.type, AssetKind::ICON0, icon_bytes) &&
-               ImageUtils::convertAndSaveLiveAreaAsset(icon_bytes.data(), icon_bytes.size(), sce_sys_dir + "/icon0.png", 128, 128, true)) {
+               ImageUtils::decodeImageFromMemory(icon_bytes.data(), icon_bytes.size(), icon_img)) {
         has_icon_bytes = true;
     } else {
         icon_bytes.clear();
-        RgbaImage gen_icon = ImageUtils::generateColorfulArt(art_seed, game.type, 128, 128, true);
-        if (!ImageUtils::writeIndexedPng8(sce_sys_dir + "/icon0.png", gen_icon)) {
-            copyFile("app0:assets/fallback_icon0.png", sce_sys_dir + "/icon0.png");
-        }
+        icon_img = ImageUtils::generateColorfulArt(art_seed, game.type, 128, 128, true, cfg.bg_color);
+    }
+    if (icon_img.width != 128 || icon_img.height != 128) {
+        icon_img = ImageUtils::resizeRgba(icon_img, 128, 128, true);
+    }
+    ImageUtils::applyIconFrame(icon_img, cfg.icon_frame);
+    if (!ImageUtils::writeIndexedPng8(sce_sys_dir + "/icon0.png", icon_img)) {
+        copyFile("app0:assets/fallback_icon0.png", sce_sys_dir + "/icon0.png");
     }
 
     bool force_color_bg = (cfg.bg_color >= 1 && cfg.bg_color <= ImageUtils::getBgColorCount());

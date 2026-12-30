@@ -23,7 +23,8 @@ public:
                         int asset_kind,
                         int bg_color = 0,
                         const std::string &custom_path = "",
-                        const std::string &custom_bg_path = "");
+                        const std::string &custom_bg_path = "",
+                        int icon_frame = 0);
     void invalidate(const std::string &key);
     void processUploads();
 
@@ -37,6 +38,7 @@ private:
         int bg_color = 0;
         std::string custom_path;
         std::string custom_bg_path;
+        int icon_frame = 0;
     };
 
     struct DecodedReady {

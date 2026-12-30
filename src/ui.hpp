@@ -81,7 +81,7 @@ private:
 
     BubbleConfig editor_cfg_;
     char editor_title_buf_[128] = {};
-    char cover_url_buf_[256] = "https://raw.githubusercontent.com/ONElua/AdrenalineBubbleManager/master/Covers";
+    char cover_url_buf_[256] = "https://raw.githubusercontent.com/Andiweli/HexFlow-Covers/main/Covers";
 
     bool active_dl_refresh_ = false;
     std::string active_dl_game_id_;
@@ -108,6 +108,8 @@ private:
     bool left_filter_bottom_focused_ = false;
     bool left_filter_any_focused_ = false;
     bool left_filter_row2_right_focused_ = false;
+    ImGuiID left_prev_nav_id_ = 0;
+    bool left_zone0_down_check_ = false;
     float rstick_scroll_delta_ = 0.0f;
     float list_scroll_ = 0.0f;
     float list_scroll_target_ = 0.0f;

@@ -9,7 +9,7 @@
 struct AppSettingsData {
     bool has_saved_lang = false;
     int language = 0;
-    std::string cover_url = "https://raw.githubusercontent.com/ONElua/AdrenalineBubbleManager/master/Covers";
+    std::string cover_url = "https://raw.githubusercontent.com/Andiweli/HexFlow-Covers/main/Covers";
     int filter_mode = 0;
     int part_filter = 0;
     int sort_mode = 0;

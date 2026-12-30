@@ -276,6 +276,48 @@ bool copyDirectoryFilesIfDifferent(const std::string &src_dir, const std::string
     return changed;
 }
 
+bool isValidV8Config(const std::vector<uint8_t> &b) {
+    static const uint8_t kV8Magic[8] = {0x43, 0x39, 0x48, 0x31, 0x0B, 0x86, 0x51, 0x84};
+    return b.size() == 36U && std::memcmp(b.data(), kV8Magic, 8) == 0;
+}
+
+void writeDefaultV8Config(std::vector<uint8_t> &out) {
+    static const uint8_t kV8Magic[8] = {0x43, 0x39, 0x48, 0x31, 0x0B, 0x86, 0x51, 0x84};
+    out.assign(36U, 0);
+    std::memcpy(out.data(), kV8Magic, 8);
+    float s2 = 2.0f;
+    float s1 = 1.0f;
+    std::memcpy(out.data() + 0x10, &s2, 4);
+    std::memcpy(out.data() + 0x14, &s2, 4);
+    std::memcpy(out.data() + 0x18, &s1, 4);
+    std::memcpy(out.data() + 0x1C, &s1, 4);
+}
+
+void ensureAdrenalineConfigFiles(AdrenalineFamily fam, const std::string &adr_dir) {
+    std::string app_cfg_path = adr_dir + "/adrenaline.bin";
+    std::string data_cfg_path = "ux0:data/PSPEMUCFW/adrenaline.bin";
+    if (fam == AdrenalineFamily::ISAGE_V8) {
+        std::vector<uint8_t> data_cfg;
+        std::vector<uint8_t> app_cfg;
+        bool has_data = ImageUtils::readFileBytes(data_cfg_path, data_cfg) && isValidV8Config(data_cfg);
+        bool has_app = ImageUtils::readFileBytes(app_cfg_path, app_cfg) && isValidV8Config(app_cfg);
+        if (has_data && !has_app) {
+            ImageUtils::writeFileBytes(app_cfg_path, data_cfg.data(), data_cfg.size());
+        } else if (!has_data && !has_app) {
+            std::vector<uint8_t> def_cfg;
+            writeDefaultV8Config(def_cfg);
+            if (!fileExists(app_cfg_path.c_str()) || (!app_cfg.empty() && !isValidV8Config(app_cfg))) {
+                ImageUtils::writeFileBytes(app_cfg_path, def_cfg.data(), def_cfg.size());
+            }
+        }
+    } else {
+        if (!fileExists(app_cfg_path.c_str())) {
+            bool tmp_chg = false;
+            installFileIfDifferent("app0:assets/adrenaline.bin", app_cfg_path, tmp_chg);
+        }
+    }
+}
+
 bool installPackToAdrenaline(AdrenalineFamily fam, bool use_v81, const std::string &sce_mod_dir, bool &out_changed) {
     sceIoMkdir(sce_mod_dir.c_str(), 0777);
     if (fam == AdrenalineFamily::ISAGE_V8) {
@@ -453,10 +495,6 @@ TaihenStatus TaihenSetup::applyAction(AdrPatchAction action) {
     st.has_backup = fileExists((backup_dir + "/adrenaline_user.suprx").c_str());
 
     if (st.adrenaline_installed) {
-        if (!fileExists((adr_dir + "/adrenaline.bin").c_str())) {
-            bool tmp_chg = false;
-            installFileIfDifferent("app0:assets/adrenaline.bin", adr_dir + "/adrenaline.bin", tmp_chg);
-        }
         if (!fileExists((adr_dir + "/menucolor.bin").c_str())) {
             bool tmp_chg = false;
             installFileIfDifferent("app0:assets/menucolor.bin", adr_dir + "/menucolor.bin", tmp_chg);
@@ -529,6 +567,7 @@ TaihenStatus TaihenSetup::applyAction(AdrPatchAction action) {
             }
         }
         st.abm_modules_ok = cur_v7 || cur_v8 || cur_v81;
+        ensureAdrenalineConfigFiles(st.adr_family, adr_dir);
     }
 
     st.booter_installed = st.abm_modules_ok;

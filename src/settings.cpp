@@ -59,7 +59,13 @@ void AppSettings::load(AppSettingsData &out) {
                 out.has_saved_lang = true;
             }
         } else if (k == "COVER_URL") {
-            if (!v.empty()) out.cover_url = v;
+            if (!v.empty()) {
+                if (strcasecmp(v.c_str(), "https://raw.githubusercontent.com/ONElua/AdrenalineBubbleManager/master/Covers") == 0) {
+                    out.cover_url = "https://raw.githubusercontent.com/Andiweli/HexFlow-Covers/main/Covers";
+                } else {
+                    out.cover_url = v;
+                }
+            }
         } else if (k == "FILTER_MODE") {
             int fv = std::atoi(v.c_str());
             if (fv >= 0 && fv <= 6) out.filter_mode = fv;

@@ -180,7 +180,7 @@ void NetDownloader::termNet() {
     net_inited_ = false;
 }
 
-void NetDownloader::startDownloadAssets(const std::string &game_id, const std::string &base_url, OperationProgress *progress) {
+void NetDownloader::startDownloadAssets(const std::string &game_id, GameType type, const std::string &base_url, OperationProgress *progress) {
     if (isBusy() || game_id.empty()) return;
     if (thread_ >= 0) {
         sceKernelWaitThreadEnd(thread_, nullptr, nullptr);
@@ -190,8 +190,9 @@ void NetDownloader::startDownloadAssets(const std::string &game_id, const std::s
     initNet();
     busy_flag_ = true;
     job_kind_ = JobKind::ASSETS_ONE;
-    batch_ids_.clear();
+    batch_targets_.clear();
     game_id_ = game_id;
+    game_type_ = type;
     base_url_ = base_url;
     progress_ = progress;
     if (progress_) {
@@ -220,8 +221,8 @@ void NetDownloader::startDownloadAssets(const std::string &game_id, const std::s
     }
 }
 
-void NetDownloader::startDownloadMissingBatch(const std::vector<std::string> &game_ids, const std::string &base_url, OperationProgress *progress) {
-    if (isBusy() || game_ids.empty()) return;
+void NetDownloader::startDownloadMissingBatch(const std::vector<CoverTarget> &targets, const std::string &base_url, OperationProgress *progress) {
+    if (isBusy() || targets.empty()) return;
     if (thread_ >= 0) {
         sceKernelWaitThreadEnd(thread_, nullptr, nullptr);
         sceKernelDeleteThread(thread_);
@@ -230,7 +231,7 @@ void NetDownloader::startDownloadMissingBatch(const std::vector<std::string> &ga
     initNet();
     busy_flag_ = true;
     job_kind_ = JobKind::ASSETS_BATCH;
-    batch_ids_ = game_ids;
+    batch_targets_ = targets;
     game_id_.clear();
     base_url_ = base_url;
     progress_ = progress;
@@ -240,10 +241,10 @@ void NetDownloader::startDownloadMissingBatch(const std::vector<std::string> &ga
         progress_->finished = false;
         progress_->success = true;
         progress_->current = 0;
-        progress_->total = static_cast<int>(batch_ids_.size());
+        progress_->total = static_cast<int>(batch_targets_.size());
         progress_->fraction = 0.0f;
         progress_->op_title = I18n::tr(StrKey::OP_DOWNLOADING_HD);
-        progress_->current_item = batch_ids_[0];
+        progress_->current_item = batch_targets_[0].game_id;
         progress_->status_msg.clear();
     }
     NetDownloader *self = this;
@@ -425,8 +426,10 @@ int NetDownloader::curlXferInfoCb(void *clientp, curl_off_t dltotal, curl_off_t 
     return 0;
 }
 
-bool NetDownloader::downloadToMemory(const std::string &url, std::vector<uint8_t> &out) {
+bool NetDownloader::downloadToMemory(const std::string &url, std::vector<uint8_t> &out, long *out_http, int *out_curl) {
     out.clear();
+    if (out_http) *out_http = 0;
+    if (out_curl) *out_curl = 0;
     CURL *curl = curl_easy_init();
     if (!curl) return false;
 
@@ -437,7 +440,7 @@ bool NetDownloader::downloadToMemory(const std::string &url, std::vector<uint8_t
     }
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "BubblixManager/1.02");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "BubblixManager/1.03");
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
     curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
@@ -455,6 +458,8 @@ bool NetDownloader::downloadToMemory(const std::string &url, std::vector<uint8_t
     CURLcode res = curl_easy_perform(curl);
     long code = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+    if (out_http) *out_http = code;
+    if (out_curl) *out_curl = static_cast<int>(res);
     if (hdrs) curl_slist_free_all(hdrs);
     curl_easy_cleanup(curl);
     return res == CURLE_OK && code >= 200 && code < 300 && !out.empty();
@@ -478,7 +483,7 @@ bool NetDownloader::downloadToFile(const std::string &url, const std::string &ds
     }
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "BubblixManager/1.02");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "BubblixManager/1.03");
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
     curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
@@ -584,13 +589,87 @@ void NetDownloader::runDownload() {
         return sceIoGetstat(p.c_str(), &st) >= 0 && st.st_size > 0;
     };
 
+    auto normalizeId = [](const std::string &raw) -> std::string {
+        std::string out;
+        for (char c : raw) {
+            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+            if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) out.push_back(c);
+        }
+        return out.empty() ? raw : out;
+    };
+
+    int net_state = 0;
+    bool net_connected = (sceNetCtlInetGetState(&net_state) >= 0 && net_state == SCE_NETCTL_STATE_CONNECTED);
+
+    auto tryDownloadIcon = [&](const std::string &gid, GameType gtype, const std::string &dst_icon,
+                               long &last_http, int &last_curl) -> bool {
+        std::string nid = normalizeId(gid);
+        std::vector<std::string> urls;
+        auto pushUnique = [&](const std::string &u) {
+            for (const auto &e : urls) {
+                if (e == u) return;
+            }
+            urls.push_back(u);
+        };
+        if (gtype == GameType::PS1_PBP) {
+            pushUnique(base + "/PS1/" + nid + ".png");
+            pushUnique(base + "/PSX/" + nid + ".png");
+            if (gid != nid) pushUnique(base + "/PS1/" + gid + ".png");
+        } else {
+            pushUnique(base + "/PSP/" + nid + ".png");
+            if (gid != nid) pushUnique(base + "/PSP/" + gid + ".png");
+        }
+        pushUnique(base + "/" + nid + "/icon0.png");
+        pushUnique(base + "/" + nid + "_icon0.png");
+        if (gid != nid) {
+            pushUnique(base + "/" + gid + "/icon0.png");
+            pushUnique(base + "/" + gid + "_icon0.png");
+        }
+        std::vector<uint8_t> buf;
+        for (const auto &u : urls) {
+            long hc = 0;
+            int cc = 0;
+            if (downloadToMemory(u, buf, &hc, &cc)) {
+                if (ImageUtils::convertBoxartToIcon(buf.data(), buf.size(), dst_icon)) {
+                    return true;
+                }
+            } else {
+                if (cc != 0) last_curl = cc;
+                if (hc != 0) last_http = hc;
+            }
+        }
+        return false;
+    };
+
+    auto tryDownloadBg = [&](const std::string &gid, const std::string &dst_bg) -> bool {
+        std::string nid = normalizeId(gid);
+        std::vector<std::string> urls = {
+            base + "/" + nid + "/bg.png",
+            base + "/" + nid + "/pic1.png",
+            base + "/" + nid + "_bg.png"
+        };
+        if (gid != nid) {
+            urls.push_back(base + "/" + gid + "/bg.png");
+            urls.push_back(base + "/" + gid + "/pic1.png");
+        }
+        std::vector<uint8_t> buf;
+        for (const auto &u : urls) {
+            if (downloadToMemory(u, buf)) {
+                if (ImageUtils::convertAndSaveLiveAreaAsset(buf.data(), buf.size(), dst_bg, 840, 500, true)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
     if (job_kind_ == JobKind::ASSETS_BATCH) {
-        int tot = static_cast<int>(batch_ids_.size());
+        int tot = static_cast<int>(batch_targets_.size());
         file_total_ = tot * 2;
         int ok_cnt = 0;
-        std::vector<uint8_t> raw;
         for (int i = 0; i < tot; i++) {
-            const std::string &gid = batch_ids_[i];
+            const std::string &gid = batch_targets_[i].game_id;
+            GameType gtype = batch_targets_[i].type;
             std::string cache_dir = std::string("ux0:data/Bubblix/hd_cache/") + gid;
             sceIoMkdir(cache_dir.c_str(), 0777);
             if (progress_) {
@@ -600,23 +679,20 @@ void NetDownloader::runDownload() {
                 sceKernelUnlockMutex(mutex_, 1);
             }
             bool got_any = false;
+            long lh = 0;
+            int lc = 0;
             file_step_ = i * 2;
             if (!existsNonEmpty(cache_dir + "/icon0.png")) {
-                if (downloadToMemory(base + "/" + gid + "/icon0.png", raw) ||
-                    downloadToMemory(base + "/" + gid + "_icon0.png", raw)) {
-                    if (ImageUtils::convertAndSaveLiveAreaAsset(raw.data(), raw.size(), cache_dir + "/icon0.png", 128, 128, true)) {
-                        got_any = true;
-                    }
+                if (tryDownloadIcon(gid, gtype, cache_dir + "/icon0.png", lh, lc)) {
+                    got_any = true;
                 }
+            } else {
+                got_any = true;
             }
             file_step_ = i * 2 + 1;
             if (!existsNonEmpty(cache_dir + "/bg.png")) {
-                if (downloadToMemory(base + "/" + gid + "/bg.png", raw) ||
-                    downloadToMemory(base + "/" + gid + "/pic1.png", raw) ||
-                    downloadToMemory(base + "/" + gid + "_bg.png", raw)) {
-                    if (ImageUtils::convertAndSaveLiveAreaAsset(raw.data(), raw.size(), cache_dir + "/bg.png", 840, 500, true)) {
-                        got_any = true;
-                    }
+                if (tryDownloadBg(gid, cache_dir + "/bg.png")) {
+                    got_any = true;
                 }
             }
             if (got_any) ok_cnt++;
@@ -626,13 +702,17 @@ void NetDownloader::runDownload() {
         }
         sceKernelLockMutex(mutex_, 1, nullptr);
         done_flag_ = true;
-        success_flag_ = true;
+        success_flag_ = net_connected && (ok_cnt > 0 || tot == 0);
         if (progress_) {
             progress_->active = false;
             progress_->finished = true;
-            progress_->success = true;
+            progress_->success = success_flag_;
             progress_->fraction = 1.0f;
-            progress_->status_msg = std::string(I18n::tr(StrKey::OP_DONE)) + " (" + std::to_string(ok_cnt) + "/" + std::to_string(tot) + ")";
+            if (!net_connected) {
+                progress_->status_msg = std::string(I18n::tr(StrKey::OP_FAILED)) + " (No Wi-Fi)";
+            } else {
+                progress_->status_msg = std::string(I18n::tr(StrKey::OP_DONE)) + " (" + std::to_string(ok_cnt) + "/" + std::to_string(tot) + ")";
+            }
         }
         busy_flag_ = false;
         sceKernelUnlockMutex(mutex_, 1);
@@ -643,36 +723,30 @@ void NetDownloader::runDownload() {
     sceIoMkdir(cache_dir.c_str(), 0777);
 
     bool any_ok = false;
-    std::vector<uint8_t> raw;
+    long last_http = 0;
+    int last_curl = 0;
 
     file_step_ = 0;
     file_total_ = 2;
     if (progress_) {
         sceKernelLockMutex(mutex_, 1, nullptr);
         progress_->current = 1;
-        progress_->current_item = game_id_ + "/icon0.png";
+        progress_->current_item = game_id_ + " cover";
         sceKernelUnlockMutex(mutex_, 1);
     }
-    if (downloadToMemory(base + "/" + game_id_ + "/icon0.png", raw) ||
-        downloadToMemory(base + "/" + game_id_ + "_icon0.png", raw)) {
-        if (ImageUtils::convertAndSaveLiveAreaAsset(raw.data(), raw.size(), cache_dir + "/icon0.png", 128, 128, true)) {
-            any_ok = true;
-        }
+    if (tryDownloadIcon(game_id_, game_type_, cache_dir + "/icon0.png", last_http, last_curl)) {
+        any_ok = true;
     }
 
     file_step_ = 1;
     if (progress_) {
         sceKernelLockMutex(mutex_, 1, nullptr);
         progress_->current = 2;
-        progress_->current_item = game_id_ + "/bg.png";
+        progress_->current_item = game_id_ + " bg";
         sceKernelUnlockMutex(mutex_, 1);
     }
-    if (downloadToMemory(base + "/" + game_id_ + "/bg.png", raw) ||
-        downloadToMemory(base + "/" + game_id_ + "/pic1.png", raw) ||
-        downloadToMemory(base + "/" + game_id_ + "_bg.png", raw)) {
-        if (ImageUtils::convertAndSaveLiveAreaAsset(raw.data(), raw.size(), cache_dir + "/bg.png", 840, 500, true)) {
-            any_ok = true;
-        }
+    if (tryDownloadBg(game_id_, cache_dir + "/bg.png")) {
+        any_ok = true;
     }
 
     sceKernelLockMutex(mutex_, 1, nullptr);
@@ -683,7 +757,17 @@ void NetDownloader::runDownload() {
         progress_->finished = true;
         progress_->success = any_ok;
         progress_->fraction = 1.0f;
-        progress_->status_msg = any_ok ? I18n::tr(StrKey::OP_DONE) : I18n::tr(StrKey::OP_FAILED);
+        if (any_ok) {
+            progress_->status_msg = I18n::tr(StrKey::OP_DONE);
+        } else if (!net_connected) {
+            progress_->status_msg = std::string(I18n::tr(StrKey::OP_FAILED)) + " (No Wi-Fi)";
+        } else if (last_curl != 0) {
+            progress_->status_msg = std::string(I18n::tr(StrKey::OP_FAILED)) + " (CURL " + std::to_string(last_curl) + ")";
+        } else if (last_http > 0) {
+            progress_->status_msg = std::string(I18n::tr(StrKey::OP_FAILED)) + " (HTTP " + std::to_string(last_http) + ")";
+        } else {
+            progress_->status_msg = I18n::tr(StrKey::OP_FAILED);
+        }
     }
     busy_flag_ = false;
     sceKernelUnlockMutex(mutex_, 1);

@@ -422,6 +422,87 @@ std::string deriveFileBaseTitle(const std::string &path) {
     return name;
 }
 
+std::string cleanDiscIdChars(const char *src, size_t n) {
+    std::string out;
+    out.reserve(n);
+    for (size_t i = 0; i < n; i++) {
+        char c = src[i];
+        if (c == '\0') break;
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+bool looksLikeValidDiscId(const std::string &id) {
+    if (id.size() < 9 || id.size() > 10) return false;
+    for (int i = 0; i < 4; i++) {
+        if (id[i] < 'A' || id[i] > 'Z') return false;
+    }
+    for (int i = 4; i < 9; i++) {
+        if (id[i] < '0' || id[i] > '9') return false;
+    }
+    return true;
+}
+
+std::string scanBufferForPs1DiscId(const uint8_t *buf, size_t len) {
+    static const char *const kPrefixes[] = {
+        "SLUS", "SLES", "SCUS", "SCES", "SLPS", "SLPM", "SCPS", "SIPS",
+        "NPUJ", "NPUI", "NPEF", "NPJJ", "NPEG", "NPUF", "NPUG", "NPEH"
+    };
+    if (!buf || len < 12) return "";
+    for (size_t i = 0; i + 9 <= len; i++) {
+        char c = static_cast<char>(buf[i]);
+        if (c != 'S' && c != 'N') continue;
+        for (const char *pfx : kPrefixes) {
+            if (std::memcmp(buf + i, pfx, 4) == 0) {
+                std::string cleaned;
+                cleaned += std::string(pfx, 4);
+                size_t j = i + 4;
+                while (j < len && (buf[j] == '-' || buf[j] == '_')) j++;
+                int digits = 0;
+                while (j < len && digits < 5 && buf[j] >= '0' && buf[j] <= '9') {
+                    cleaned.push_back(static_cast<char>(buf[j]));
+                    j++;
+                    digits++;
+                }
+                if (digits == 5) return cleaned;
+            }
+        }
+    }
+    return "";
+}
+
+}
+
+std::string GameParser::normalizeGameId(const std::string &raw) {
+    std::string cleaned = cleanDiscIdChars(raw.data(), raw.size());
+    return cleaned.empty() ? raw : cleaned;
+}
+
+bool GameParser::isSkippablePbp(const std::string &path) {
+    SceUID fd = sceIoOpen(path.c_str(), SCE_O_RDONLY, 0);
+    if (fd < 0) return false;
+    SceOff fsz = sceIoLseek(fd, 0, SCE_SEEK_END);
+    sceIoLseek(fd, 0, SCE_SEEK_SET);
+    PbpHeader hdr;
+    bool skip = false;
+    if (readPbpHeader(fd, fsz, hdr)) {
+        std::vector<uint8_t> sfo;
+        if (readPbpSection(fd, hdr, 0, fsz, sfo)) {
+            std::string cat;
+            std::string did;
+            ParamSfoWriter::readStringFromBuffer(sfo.data(), sfo.size(), "CATEGORY", cat);
+            ParamSfoWriter::readStringFromBuffer(sfo.data(), sfo.size(), "DISC_ID", did);
+            if (cat == "PG" || did == "MSTKUPDATE") {
+                skip = true;
+            }
+        }
+    }
+    sceIoClose(fd);
+    return skip;
 }
 
 std::string GameParser::makeFallbackGameId(const std::string &path) {
@@ -453,6 +534,7 @@ bool GameParser::parseMetadata(const std::string &path, GameType hint_type, std:
             ParamSfoWriter::readStringFromBuffer(sfo.data(), sfo.size(), "TITLE", out_title);
             ParamSfoWriter::readStringFromBuffer(sfo.data(), sfo.size(), "DISC_ID", out_game_id);
         }
+        out_game_id = normalizeGameId(out_game_id);
         if (out_title.empty()) out_title = deriveFileBaseTitle(path);
         if (out_game_id.empty()) out_game_id = makeFallbackGameId(path);
         return true;
@@ -485,6 +567,7 @@ bool GameParser::parseMetadata(const std::string &path, GameType hint_type, std:
         }
         ParamSfoWriter::readStringFromBuffer(sfo.data(), sfo.size(), "CATEGORY", category);
     }
+    out_game_id = normalizeGameId(out_game_id);
 
     bool is_ps1 = false;
     if (category == "ME") {
@@ -494,6 +577,22 @@ bool GameParser::parseMetadata(const std::string &path, GameType hint_type, std:
         if (sceIoPread(fd, psar_hdr, sizeof(psar_hdr), static_cast<SceOff>(hdr.offsets[7])) == sizeof(psar_hdr)) {
             if (std::memcmp(psar_hdr, "PSISOIMG", 8) == 0 || std::memcmp(psar_hdr, "PSTITLEIMG", 10) == 0) {
                 is_ps1 = true;
+            }
+        }
+    }
+
+    if (is_ps1 && !looksLikeValidDiscId(out_game_id)) {
+        char raw_id[12];
+        std::memset(raw_id, 0, sizeof(raw_id));
+        if (fsz >= 0x13A && sceIoPread(fd, raw_id, 9, 0x130) == 9) {
+            std::string cand = cleanDiscIdChars(raw_id, 9);
+            if (looksLikeValidDiscId(cand)) out_game_id = cand;
+        }
+        if (!looksLikeValidDiscId(out_game_id) && hdr.offsets[7] + 0x600 <= static_cast<uint64_t>(fsz)) {
+            uint8_t psar_probe[0x600];
+            if (sceIoPread(fd, psar_probe, sizeof(psar_probe), static_cast<SceOff>(hdr.offsets[7])) == static_cast<int>(sizeof(psar_probe))) {
+                std::string cand = scanBufferForPs1DiscId(psar_probe, sizeof(psar_probe));
+                if (looksLikeValidDiscId(cand)) out_game_id = cand;
             }
         }
     }

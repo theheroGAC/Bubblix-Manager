@@ -24,4 +24,6 @@ namespace ImageUtils {
     bool encodeIndexedPng8(const RgbaImage &src, std::vector<uint8_t> &out_png);
     bool writeIndexedPng8(const std::string &path, const RgbaImage &src);
     bool convertAndSaveLiveAreaAsset(const uint8_t *data, size_t size, const std::string &dst_path, int target_w, int target_h, bool cover_crop);
+    bool convertBoxartToIcon(const uint8_t *data, size_t size, const std::string &dst_path);
+    void applyIconFrame(RgbaImage &img, int frame_style);
 }

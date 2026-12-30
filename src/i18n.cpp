@@ -151,7 +151,14 @@ static const char *const kStrings[static_cast<int>(AppLang::COUNT)][static_cast<
         "Mass bubble creation can be very slow.",
         "Bubbles to create: %d",
         "Proceed (X)",
-        "Cancel (O)"
+        "Cancel (O)",
+        "Icon Frame",
+        "Adrenaline Filter",
+        "Smooth Graphics",
+        "PS1 Screen Size",
+        "Adrenaline Boot Logo",
+        "RetroFlow Covers",
+        "Reset Bubble Options"
     },
     {
         "Bubblix Manager",
@@ -289,7 +296,14 @@ static const char *const kStrings[static_cast<int>(AppLang::COUNT)][static_cast<
         "La creazione massiva di bolle puo' essere molto lenta.",
         "Bolle da creare: %d",
         "Procedi (X)",
-        "Annulla (O)"
+        "Annulla (O)",
+        "Cornice Icona",
+        "Filtro Video",
+        "Grafica Fluida",
+        "Schermo PS1",
+        "Logo Boot Adrenaline",
+        "Cover RetroFlow",
+        "Ripristina Opzioni"
     },
     {
         "Bubblix Manager",
@@ -427,7 +441,14 @@ static const char *const kStrings[static_cast<int>(AppLang::COUNT)][static_cast<
         "La creacion masiva de burbujas puede ser muy lenta.",
         "Burbujas a crear: %d",
         "Continuar (X)",
-        "Cancelar (O)"
+        "Cancelar (O)",
+        "Marco de Icono",
+        "Filtro de Video",
+        "Graficos Suaves",
+        "Pantalla PS1",
+        "Logo Adrenaline",
+        "Covers RetroFlow",
+        "Restablecer Opciones"
     },
     {
         "Bubblix Manager",
@@ -565,7 +586,14 @@ static const char *const kStrings[static_cast<int>(AppLang::COUNT)][static_cast<
         "La creation massive de bulles peut etre tres lente.",
         "Bulles a creer : %d",
         "Continuer (X)",
-        "Annuler (O)"
+        "Annuler (O)",
+        "Cadre d'Icone",
+        "Filtre Video",
+        "Lissage Graphique",
+        "Ecran PS1",
+        "Logo Adrenaline",
+        "Jaquettes RetroFlow",
+        "Reinit. Options"
     },
     {
         "Bubblix Manager",
@@ -703,7 +731,14 @@ static const char *const kStrings[static_cast<int>(AppLang::COUNT)][static_cast<
         "Die Massenerstellung von Bubbles kann sehr langsam sein.",
         "Zu erstellende Bubbles: %d",
         "Fortfahren (X)",
-        "Abbrechen (O)"
+        "Abbrechen (O)",
+        "Icon Rahmen",
+        "Video Filter",
+        "Weichzeichner",
+        "PS1 Bildformat",
+        "Adrenaline Logo",
+        "RetroFlow Cover",
+        "Optionen Reset"
     },
     {
         "Bubblix Manager",
@@ -841,7 +876,14 @@ static const char *const kStrings[static_cast<int>(AppLang::COUNT)][static_cast<
         "Baburu wo takusan tsukuru to totemo osoi koto ga arimasu.",
         "Tsukuru Baburu: %d",
         "Tsuzukeru (X)",
-        "Kyanseru (O)"
+        "Kyanseru (O)",
+        "Aikon Waku",
+        "Fuiruta",
+        "Sumesu Gamen",
+        "PS1 Gamen",
+        "Kidou Rogo",
+        "RetroFlow Kaba",
+        "Settei Risetto"
     }
 };
 

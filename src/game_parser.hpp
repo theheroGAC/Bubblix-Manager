@@ -15,4 +15,6 @@ namespace GameParser {
     bool parseMetadata(const std::string &path, GameType hint_type, std::string &out_title, std::string &out_game_id, GameType &out_type);
     bool extractAsset(const std::string &path, GameType type, AssetKind kind, std::vector<uint8_t> &out_bytes);
     std::string makeFallbackGameId(const std::string &path);
+    std::string normalizeGameId(const std::string &raw);
+    bool isSkippablePbp(const std::string &path);
 }

@@ -785,3 +785,103 @@ RgbaImage ImageUtils::composeStartupCard(const std::string &seed, GameType type,
 
     return card;
 }
+
+void ImageUtils::applyIconFrame(RgbaImage &img, int frame_style) {
+    if (frame_style <= 0 || img.width <= 0 || img.height <= 0 || img.pixels.empty()) return;
+    int w = img.width;
+    int h = img.height;
+    float cx = static_cast<float>(w) * 0.5f;
+    float cy = static_cast<float>(h) * 0.5f;
+    float outer_r = static_cast<float>(std::min(w, h)) * 0.495f;
+    float border_w = static_cast<float>(std::min(w, h)) * 0.055f;
+    uint8_t r1 = 0, g1 = 215, b1 = 255;
+    uint8_t r2 = 24, g2 = 110, b2 = 220;
+    if (frame_style == 2) {
+        r1 = 255; g1 = 212; b1 = 78;
+        r2 = 212; g2 = 138; b2 = 24;
+    } else if (frame_style == 3) {
+        r1 = 70; g1 = 192; b1 = 255;
+        r2 = 18; g2 = 64; b2 = 185;
+    } else if (frame_style == 4) {
+        r1 = 255; g1 = 160; b1 = 56;
+        r2 = 210; g2 = 58; b2 = 44;
+    }
+
+    if (frame_style == 3 || frame_style == 4) {
+        for (int y = 0; y < h; y++) {
+            float fy = static_cast<float>(y) / static_cast<float>(std::max(1, h - 1));
+            for (int x = 0; x < w; x++) {
+                float fx = static_cast<float>(x) / static_cast<float>(std::max(1, w - 1));
+                float t = fx * 0.5f + fy * 0.5f;
+                int edge = std::min(std::min(x, w - 1 - x), std::min(y, h - 1 - y));
+                if (edge < 6) {
+                    uint8_t cr = clampByte(static_cast<int>(r1 * (1.0f - t) + r2 * t));
+                    uint8_t cg = clampByte(static_cast<int>(g1 * (1.0f - t) + g2 * t));
+                    uint8_t cb = clampByte(static_cast<int>(b1 * (1.0f - t) + b2 * t));
+                    uint8_t a = (edge < 4) ? 238 : 140;
+                    blendPixelRgba(img, x, y, cr, cg, cb, a);
+                }
+            }
+        }
+        int bar_h = std::max(16, h / 6);
+        for (int y = h - bar_h; y < h; y++) {
+            uint8_t a = static_cast<uint8_t>(165 - ((h - y) * 35 / bar_h));
+            for (int x = 0; x < w; x++) {
+                blendPixelRgba(img, x, y, 8, 14, 26, a);
+            }
+        }
+        return;
+    }
+
+    for (int y = 0; y < h; y++) {
+        float dy = static_cast<float>(y) + 0.5f - cy;
+        for (int x = 0; x < w; x++) {
+            float dx = static_cast<float>(x) + 0.5f - cx;
+            float d = std::sqrt(dx * dx + dy * dy);
+            float dist_in = outer_r - d;
+            if (dist_in >= 0.0f && dist_in <= border_w + 1.5f) {
+                float t = (static_cast<float>(x) / static_cast<float>(std::max(1, w)) +
+                           static_cast<float>(y) / static_cast<float>(std::max(1, h))) * 0.5f;
+                uint8_t cr = clampByte(static_cast<int>(r1 * (1.0f - t) + r2 * t));
+                uint8_t cg = clampByte(static_cast<int>(g1 * (1.0f - t) + g2 * t));
+                uint8_t cb = clampByte(static_cast<int>(b1 * (1.0f - t) + b2 * t));
+                float alpha = 1.0f;
+                if (dist_in < 1.5f) alpha = dist_in / 1.5f;
+                else if (dist_in > border_w) alpha = std::max(0.0f, 1.0f - (dist_in - border_w) / 1.5f);
+                blendPixelRgba(img, x, y, cr, cg, cb, clampByte(static_cast<int>(alpha * 240.0f)));
+            }
+        }
+    }
+}
+
+bool ImageUtils::convertBoxartToIcon(const uint8_t *data, size_t size, const std::string &dst_path) {
+    RgbaImage dec;
+    if (!decodeImageFromMemory(data, size, dec)) return false;
+    float aspect = static_cast<float>(dec.width) / static_cast<float>(std::max(1, dec.height));
+    if (aspect >= 0.80f && aspect <= 1.25f) {
+        RgbaImage r = resizeRgba(dec, 128, 128, true);
+        return writeIndexedPng8(dst_path, r);
+    }
+
+    RgbaImage bg = resizeRgba(dec, 128, 128, true);
+    for (size_t i = 0; i < bg.pixels.size(); i += 4) {
+        bg.pixels[i + 0] = clampByte(static_cast<int>(bg.pixels[i + 0] * 0.28f + 6));
+        bg.pixels[i + 1] = clampByte(static_cast<int>(bg.pixels[i + 1] * 0.28f + 10));
+        bg.pixels[i + 2] = clampByte(static_cast<int>(bg.pixels[i + 2] * 0.28f + 18));
+        bg.pixels[i + 3] = 255;
+    }
+
+    float s = std::min(118.0f / static_cast<float>(dec.width), 118.0f / static_cast<float>(dec.height));
+    int fw = std::max(16, static_cast<int>(dec.width * s + 0.5f));
+    int fh = std::max(16, static_cast<int>(dec.height * s + 0.5f));
+    RgbaImage fg = resizeRgba(dec, fw, fh, false);
+    int ox = (128 - fw) / 2;
+    int oy = (128 - fh) / 2;
+    for (int y = 0; y < fh; y++) {
+        for (int x = 0; x < fw; x++) {
+            const uint8_t *sp = &fg.pixels[(static_cast<size_t>(y) * fw + x) * 4];
+            blendPixelRgba(bg, ox + x, oy + y, sp[0], sp[1], sp[2], sp[3]);
+        }
+    }
+    return writeIndexedPng8(dst_path, bg);
+}

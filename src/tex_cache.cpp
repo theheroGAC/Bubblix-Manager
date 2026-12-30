@@ -58,7 +58,8 @@ GLuint TextureCache::getOrRequest(const std::string &key,
                                   int asset_kind,
                                   int bg_color,
                                   const std::string &custom_path,
-                                  const std::string &custom_bg_path) {
+                                  const std::string &custom_bg_path,
+                                  int icon_frame) {
     auto it = lru_map_.find(key);
     if (it != lru_map_.end()) {
         GLuint tid = it->second->tex_id;
@@ -70,24 +71,33 @@ GLuint TextureCache::getOrRequest(const std::string &key,
     bool already = (pending_keys_.find(key) != pending_keys_.end());
     if (!already && req_queue_.size() < 64) {
         pending_keys_[key] = true;
-        req_queue_.push_back({key, game_path, type, game_id, asset_kind, bg_color, custom_path, custom_bg_path});
+        req_queue_.push_back({key, game_path, type, game_id, asset_kind, bg_color, custom_path, custom_bg_path, icon_frame});
         sceKernelSignalSema(sema_, 1);
     }
     sceKernelUnlockMutex(mutex_, 1);
     return 0;
 }
 
-void TextureCache::invalidate(const std::string &key) {
-    auto it = lru_map_.find(key);
-    if (it != lru_map_.end()) {
-        if (it->second->tex_id != 0) {
-            glDeleteTextures(1, &it->second->tex_id);
+void TextureCache::invalidate(const std::string &prefix) {
+    for (auto it = lru_list_.begin(); it != lru_list_.end();) {
+        if (it->key.compare(0, prefix.size(), prefix) == 0) {
+            if (it->tex_id != 0) {
+                glDeleteTextures(1, &it->tex_id);
+            }
+            lru_map_.erase(it->key);
+            it = lru_list_.erase(it);
+        } else {
+            ++it;
         }
-        lru_list_.erase(it->second);
-        lru_map_.erase(it);
     }
     sceKernelLockMutex(mutex_, 1, nullptr);
-    pending_keys_.erase(key);
+    for (auto it = pending_keys_.begin(); it != pending_keys_.end();) {
+        if (it->first.compare(0, prefix.size(), prefix) == 0) {
+            it = pending_keys_.erase(it);
+        } else {
+            ++it;
+        }
+    }
     sceKernelUnlockMutex(mutex_, 1);
 }
 
@@ -262,7 +272,7 @@ void TextureCache::runWorker() {
             }
             if (!loaded) {
                 std::string art_seed = !req.game_id.empty() ? req.game_id : req.game_path;
-                img = ImageUtils::generateColorfulArt(art_seed, req.type, tw, th, req.asset_kind == 0);
+                img = ImageUtils::generateColorfulArt(art_seed, req.type, tw, th, req.asset_kind == 0, req.bg_color);
                 loaded = !img.pixels.empty();
             }
         }
@@ -270,6 +280,9 @@ void TextureCache::runWorker() {
         if (loaded) {
             if (img.width != tw || img.height != th) {
                 img = ImageUtils::resizeRgba(img, tw, th, true);
+            }
+            if (req.asset_kind == 0 && req.icon_frame > 0) {
+                ImageUtils::applyIconFrame(img, req.icon_frame);
             }
             if (!img.pixels.empty()) {
                 DecodedReady ready;

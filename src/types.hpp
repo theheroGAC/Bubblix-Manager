@@ -34,7 +34,9 @@ enum class TemplateStyle : int {
     STYLE_A3 = 2,
     STYLE_A4 = 3,
     STYLE_A5 = 4,
-    STYLE_PSMOBILE = 5
+    STYLE_PSMOBILE = 5,
+    STYLE_PSPEMU = 6,
+    STYLE_PS1EMU = 7
 };
 
 enum class FilterMode : int {
@@ -84,6 +86,11 @@ struct BubbleConfig {
     int cpu_speed = 0;
     bool high_memory = false;
     bool nonpdrm_plugin = false;
+    int icon_frame = 0;
+    int gfx_filter = -1;
+    int smooth_gfx = -1;
+    int ps1_screen_mode = 0;
+    int skip_logo = -1;
     std::string custom_icon_path;
     std::string custom_bg_path;
     std::string custom_startup_path;
