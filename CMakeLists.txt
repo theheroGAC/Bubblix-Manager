@@ -13,7 +13,7 @@ include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "Bubblix Manager")
 set(VITA_TITLEID "BBLX00000")
-set(VITA_VERSION "01.02")
+set(VITA_VERSION "01.03")
 set(VITA_MKSFOEX_FLAGS "-s AUTHOR=theheroGAC -s PUBTOOLINFO=author=theheroGAC")
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O3 -Wall -Wextra -std=gnu11")

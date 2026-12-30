@@ -1,0 +1,10 @@
+build/
+cmake-build-*/
+__pycache__/
+*.pyc
+*.pyo
+*.vpk
+*.psp2dmp
+*.bak
+.DS_Store
+Thumbs.db

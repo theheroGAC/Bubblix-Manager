@@ -1,6 +1,6 @@
 # Bubblix Manager
 
-**Bubblix Manager** (`BBLX00000`, v01.02) by **theheroGAC** is a native C/C++17 LiveArea bubble manager for PlayStation Vita built with **VitaSDK**, **Dear ImGui**, and **vitaGL**. It scans, creates, customizes, backs up, and manages standalone LiveArea bubbles for PSP, PS1/PSX, and PSP Homebrew titles with support for **Adrenaline v7.0** (TheOfficialFloW) and **isage Adrenaline v8.x**. The embedded ABM v8 module pack is based on Adrenaline v8.0.2. The embedded ABM v8.1 module pack is based on isage Adrenaline v8.1.0 with AdrBubbleBooter and is installed automatically on Adrenaline v8.1.0.
+**Bubblix Manager** (`BBLX00000`, v01.03) by **theheroGAC** is a native C/C++17 LiveArea bubble manager for PlayStation Vita built with **VitaSDK**, **Dear ImGui**, and **vitaGL**. It scans, creates, customizes, backs up, and manages standalone LiveArea bubbles for PSP, PS1/PSX, and PSP Homebrew titles with support for **Adrenaline v7.0** (TheOfficialFloW) and **isage Adrenaline v8.x**. The embedded ABM v8 module pack is based on Adrenaline v8.0.2. The embedded ABM v8.1 module pack is based on isage Adrenaline v8.1.0 with AdrBubbleBooter and is installed automatically on Adrenaline v8.1.0.
 
 ---
 
@@ -14,20 +14,23 @@
   - PSP DAX (`.dax`)
   - PSP ZSO (`.zso`)
   - PSP PSN (`EBOOT.PBP`)
-  - PS1 / PSX Classics (`EBOOT.PBP`)
-  - PSP Homebrew (`EBOOT.PBP`)
-- **Persistent binary cache** (`ux0:data/Bubblix/library_cache.bin`) for fast startup on large libraries, plus virtualized rendering (`ImGuiListClipper`) for smooth scrolling.
+  - PS1 / PSX Classics (`.pbp` / `EBOOT.PBP`, single & multi-disc)
+  - PSP Homebrew (`.pbp` / `EBOOT.PBP`)
+- **Persistent binary cache** (`ux0:data/Bubblix/library_cache.bin`) for fast startup on large libraries, plus virtualized smooth list scrolling.
 - **On-demand asset extraction**: extracts `ICON0.PNG` and `PIC1.PNG` with automatic 8-bit indexed PNG conversion (`128x128` icon, `840x500` background, `280x158` startup, `480x272` boot logo) and procedural LiveArea artwork fallback when internal assets are missing.
 
 ### Adrenaline Compatibility & Native ABM Engine
-- **Universal Adrenaline support**: compatible with official **Adrenaline v7.0** and **isage Adrenaline v8.x**. **Adrenaline v8.1.0** modules are detected by CRC32 and never overwritten with the v8.0.2 ABM pack; bubble configs are read from `ux0:data/PSPEMUCFW/adrenaline.bin` first, then `ux0:app/PSPEMUCFW/adrenaline.bin`.
-- **Automatic taiHEN & module check**: verifies `ux0:app/PSPEMUCFW`, manages `*KERNEL` entry in `ur0:tai/config.txt` (or `ux0:tai/config.txt`) with `config.txt.bak` backup, and includes embedded ABM v7 / v8 module installation and backup restoration directly from the Tools tab.
+- **Universal Adrenaline support**: compatible with official **Adrenaline v7.0** and **isage Adrenaline v8.x**. **Adrenaline v8.1.0** modules are detected by CRC32 and never overwritten with the v8.0.2 ABM pack; bubble configs handle both the v7 (`64`-byte) and v8/v8.1 (`36`-byte) `adrenaline.bin` / `config.bin` layouts automatically across `ux0:data/PSPEMUCFW/adrenaline.bin` and `ux0:app/PSPEMUCFW/adrenaline.bin`.
+- **Automatic taiHEN & module check**: verifies `ux0:app/PSPEMUCFW`, manages `*KERNEL` entry in `ur0:tai/config.txt` (or `ux0:tai/config.txt`) with `config.txt.bak` backup, and includes embedded ABM v7 / v8 / v8.1 module installation and backup restoration directly from the Tools tab.
 - **Direct promotion via `ScePromoterUtil`**: assigns unique sequential Title IDs (`BBLX00001` – `BBLX99999`), builds native `param.sfo` (`\0PSF` v1.1), `template.xml`, and `data/boot.bin` (`0x140` byte BootInfo format) without external tools.
 - **Auto-import existing bubbles**: detects previously created ABM bubbles (`ux0:app/*/data/boot.bin` + `sce_sys/param.sfo`) and links them automatically to matching library entries.
 
 ### Bubble Customization & Batch Workflow
 - **Real-time LiveArea Preview**: interactive rounded icon, background preview, title, metadata, and 1-click Create / Update / Launch controls.
-- **Template styles**: `a1 (Standard)`, `a2 (Compact)`, `a3 (Frame)`, `a4 (Minimal)`, `a5 (Grid)`, and `psmobile (Title)`.
+- **Template styles**: `a1 (Standard)`, `a2 (Compact)`, `a3 (Frame)`, `a4 (Minimal)`, `a5 (Grid)`, `psmobile (Title)`, `pspemu (PSP)`, and `ps1emu (PS1)`.
+- **Icon Frames & Per-Bubble Adrenaline Video Presets**:
+  - Choose **Icon Frames**: `None`, `Cyan Glow`, `Gold Ring`, `PSP Frame`, or `PS1 Classic` rendered onto `icon0.png` with live preview.
+  - Per-bubble **Adrenaline Video & PS1 Display** settings: `Graphics Filtering`, `Smooth Graphics`, `PS1 Screen Size` (`Default 1.0x`, `Zoom 1.15x`, `4:3 Fill 1.28x`, `Wide 16:9`), and `Boot Logo` toggle.
 - **Advanced BootInfo options per bubble**:
   - UMD Driver (`Default`, `Inferno`, `March33`, `NP9660`)
   - Boot Mode (`EBOOT.BIN`, `EBOOT.OLD`, `BOOT.BIN`)
@@ -37,10 +40,11 @@
 - **Custom Artwork & 20 Color Presets**:
   - Choose from `20` procedural LiveArea background palettes (plus `Auto`) with instant preview.
   - Drop custom `.png`, `.jpg`, or `.jpeg` files into `ux0:data/Bubblix/custom/` to select custom **Icon**, **Background**, and **Startup** assets per bubble, or choose **Use Background (BG)** to mirror the bubble's `bg.png` into `startup.png`.
-- **Batch Operations**:
+- **RetroFlow / HexFlow HD Covers & Batch Operations**:
+  - Built-in **RetroFlow / HexFlow Covers** integration (`Andiweli/HexFlow-Covers`, supporting `Covers/PSP/<GAME_ID>.png` & `Covers/PS1/<GAME_ID>.png`) plus 1-click preset in Setup and custom URL support via `libcurl` (`ux0:data/Bubblix/hd_cache/`).
   - Batch-create bubbles for all selected or missing titles with modal progress bars.
   - Backup and restore existing Bubblix bubbles.
-  - Single-title and **Batch Download Missing HD Covers** (`libcurl`) stored in `ux0:data/Bubblix/hd_cache/`.
+  - Single-title and **Batch Download Missing HD Covers**.
 
 ### Library Organization, Persistence & Localization
 - **Auto-Update from GitHub**: checks `theheroGAC/Bubblix-Manager` releases at startup (toggle in Setup) or on demand, shows the release notes and downloads the new `.vpk` into `ux0:data/Bubblix/` with a progress bar.
